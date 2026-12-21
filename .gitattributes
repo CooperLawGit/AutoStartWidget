@@ -1,0 +1,2 @@
+*.rs linguist-language=Rust linguist-detectable=true
+widget.rc linguist-detectable=false
