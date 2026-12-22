@@ -1,8 +1,8 @@
 use super::*;
 #[derive(Default)]
 struct Gesture {
-    pending: Option<(u32, Point, Instant)>,
-    held: u8,
+    pending: Option<(u32, Point, u32)>,
+    drawing: bool,
     start: Point,
     end: Point,
     fade: Option<Instant>,
@@ -16,101 +16,64 @@ thread_local! {static GESTURE:RefCell<Gesture>=RefCell::default();}
 fn distance(a: Point, b: Point) -> i32 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
 }
-fn chord(first: u32, next: u32, elapsed: Duration) -> bool {
-    first != next && elapsed <= Duration::from_millis(150)
-}
 impl Gesture {
-    unsafe fn replay(&mut self, click: bool) {
-        if let Some((button, _, _)) = self.pending.take() {
-            let down = if button == WM_LBUTTONDOWN {
-                MOUSEEVENTF_LEFTDOWN
-            } else {
-                MOUSEEVENTF_RIGHTDOWN
-            };
-            let mut inputs: [INPUT; 2] = zeroed();
-            inputs[0].Anonymous.mi.dwFlags = down;
-            inputs[1].Anonymous.mi.dwFlags = down << 1;
-            let count = if click { 2 } else { 1 };
-            if SendInput(count, inputs.as_ptr(), size_of::<INPUT>() as i32) != count && click {
-                SendInput(1, &inputs[1], size_of::<INPUT>() as i32);
-            }
-        }
+    fn finish(&mut self, p: Point) {
+        self.drawing = false;
+        self.end = p;
+        self.fade = Some(Instant::now());
+        self.dirty = true;
     }
-    unsafe fn event(&mut self, m: u32, p: Point) -> bool {
-        if m == WM_MOUSEMOVE {
-            if self.held == 3 {
-                self.end = p;
-                self.dirty = true
-            }
-            if self.pending.is_some_and(|(_, a, _)| distance(a, p) >= 2) {
-                self.replay(false)
-            }
-            return false;
-        }
-        let bit = match m {
-            WM_LBUTTONDOWN | WM_LBUTTONUP => 1,
-            WM_RBUTTONDOWN | WM_RBUTTONUP => 2,
-            _ => return false,
-        };
-        let down = matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN);
-        // Never defer a selection press: replay would move its origin to the current cursor.
-        if down
-            && self.held == 0
-            && self.pending.is_none()
-            && APP.with(|app| {
-                app.try_borrow()
-                    .is_ok_and(|s| s.as_ref().is_some_and(|a| a.overlay.is_some()))
-            })
-        {
-            return false;
-        }
-        if self.held != 0 {
-            if !down {
-                if self.held == 3 {
+    unsafe fn event(&mut self, m: u32, p: Point, time: u32) {
+        match m {
+            WM_MOUSEMOVE => {
+                if self.drawing {
                     self.end = p;
-                    self.fade = Some(Instant::now());
-                    self.dirty = true
+                    self.dirty = true;
+                } else if self.pending.is_some_and(|(_, a, _)| distance(a, p) >= 2) {
+                    self.pending = None;
                 }
-                self.held &= !bit;
-            } else {
-                self.held |= bit
             }
-            return true;
-        }
-        if !down {
-            if self.pending.is_some_and(|(b, _, _)| b + 1 == m) {
-                self.replay(true);
-                return true;
-            }
-            return false;
-        }
-        if let Some((b, _, t)) = self.pending {
-            if chord(b, m, t.elapsed()) {
-                SetTimer(self.owner, 3, 16, Some(tick));
+            WM_LBUTTONUP | WM_RBUTTONUP => {
                 self.pending = None;
-                self.held = 3;
-                self.start = p;
-                self.color = next_color(self.color);
-                self.end = p;
-                self.fade = None;
-                self.dirty = true;
-                return true;
+                if self.drawing {
+                    self.finish(p);
+                }
             }
-            self.replay(false);
-            return false;
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                if self.drawing {
+                    self.finish(p);
+                }
+                if APP.with(|app| {
+                    app.try_borrow()
+                        .map_or(true, |s| s.as_ref().is_some_and(|a| a.overlay.is_some()))
+                }) {
+                    self.pending = None;
+                    return;
+                }
+                if self.pending.take().is_some_and(|(first, a, t)| {
+                    first != m && time.wrapping_sub(t) <= 150 && distance(a, p) < 2
+                }) {
+                    if SetTimer(self.owner, 3, 16, Some(tick)) != 0 {
+                        self.drawing = true;
+                        self.start = p;
+                        self.end = p;
+                        self.color = next_color(self.color);
+                        self.fade = None;
+                        self.dirty = true;
+                    }
+                } else {
+                    self.pending = Some((m, p, time));
+                }
+            }
+            _ => (),
         }
-        if self.fade.is_none() && SetTimer(self.owner, 3, 150, Some(tick)) == 0 {
-            return false;
-        }
-        self.pending = Some((m, p, Instant::now()));
-        true
     }
     unsafe fn tick(&mut self) {
-        if self
-            .pending
-            .is_some_and(|(_, _, t)| t.elapsed() >= Duration::from_millis(150))
+        if self.drawing
+            && (GetAsyncKeyState(VK_LBUTTON as i32) >= 0
+                || GetAsyncKeyState(VK_RBUTTON as i32) >= 0)
         {
-            self.replay(false)
+            self.finish(self.end);
         }
         let age = self.fade.map_or(0, |t| t.elapsed().as_millis());
         if age >= 1050 {
@@ -161,7 +124,7 @@ impl Gesture {
                 LWA_COLORKEY | LWA_ALPHA,
             );
         }
-        if self.pending.is_none() && self.held != 3 && self.fade.is_none() {
+        if !self.drawing && self.fade.is_none() {
             KillTimer(self.owner, 3);
         }
     }
@@ -172,15 +135,15 @@ unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
 unsafe extern "system" fn hook(n: i32, w: usize, l: isize) -> isize {
     if n == 0 {
         let data = &*(l as *const MSLLHOOKSTRUCT);
-        if data.flags & LLMHF_INJECTED == 0
-            && GESTURE.with(|g| {
-                g.try_borrow_mut()
-                    .is_ok_and(|mut g| g.event(w as u32, (data.pt.x, data.pt.y)))
-            })
-        {
-            return 1;
+        if data.flags & LLMHF_INJECTED == 0 {
+            GESTURE.with(|g| {
+                if let Ok(mut g) = g.try_borrow_mut() {
+                    g.event(w as u32, (data.pt.x, data.pt.y), data.time);
+                }
+            });
         }
     }
+    // Never consume or synthesize a mouse click, even if gesture tracking fails.
     CallNextHookEx(null_mut(), n, w, l)
 }
 pub unsafe fn paint(h: HWND, dc: HDC) -> bool {
@@ -209,7 +172,6 @@ pub unsafe fn enable(owner: HWND, on: bool) -> bool {
         if !on && !g.hook.is_null() {
             UnhookWindowsHookEx(g.hook);
             KillTimer(owner, 3);
-            g.replay(false);
             if !g.frame.is_null() {
                 DestroyWindow(g.frame);
             }
