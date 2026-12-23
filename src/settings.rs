@@ -15,6 +15,7 @@ impl Default for Settings {
         "Cleanup":{"DoubleCtrl":false,"HotKeyEnabled":false,"HotKeyData":196685},
         "Performance":{"Capsule":false,"LabelColor":"color","ValueColor":"single","LabelRgb":"#46CFF4","ValueRgb":"#FFFFFF","Format":"compact","FontSize":11,"FontBold":true,"Font":"Microsoft YaHei UI","Opacity":100,"Offset":0,"Left":false},
         "Modules":{"ScreenshotEnabled":true,"MouseSelectionEnabled":true,"EyeCareEnabled":true,"MemoryCleanupEnabled":false},
+        "Selection":{"HotKeyData":131078},
         "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131121,"TopMost":true,"SaveDirectory":null},
         "EyeCare":{"WorkMinutes":20,"BreakSeconds":20,"ScreenScope":0,"Tips":"看看 20 英尺（约 6 米）外，放松眼睛。","BackgroundMediaPath":null}
         }))
@@ -30,30 +31,39 @@ fn modifiers(key: u32) -> u32 {
     MOD_NOREPEAT | ((key >> 16) & 2) | ((key >> 14) & 4) | ((key >> 18) & 1)
 }
 pub unsafe fn release_keys(owner: HWND) {
-    for id in [1, 2] {
+    for id in [1, 2, 3] {
         UnregisterHotKey(owner, id);
     }
 }
 impl Settings {
-    fn keys(&self) -> Result<[u32; 2], &'static str> {
-        let mut keys = [0; 2];
-        for (i, name) in ["Screenshot", "Cleanup"].iter().enumerate() {
+    pub fn selection_key(&self) -> u32 {
+        self.0["Selection"]["HotKeyData"]
+            .as_u64()
+            .unwrap_or_default() as u32
+    }
+    fn keys(&self) -> Result<[u32; 3], &'static str> {
+        let mut keys = [0; 3];
+        for (i, name) in ["Screenshot", "Cleanup", "Selection"].iter().enumerate() {
             let s = &self.0[*name];
-            if s["HotKeyEnabled"] != true || (i == 0 && !self.enabled(0)) {
+            if i == 2 {
+                if !self.enabled(1) || matches!(self.selection_key() & 255, 5 | 6) {
+                    continue;
+                }
+            } else if s["HotKeyEnabled"] != true || (i == 0 && !self.enabled(0)) {
                 continue;
             }
             let key = s["HotKeyData"].as_u64().unwrap_or_default();
             let vk = key & 255;
             if key & !0x700ff != 0
-                || matches!(vk,0|16..=18|91|92|123|160..=165)
-                || (i == 1 && key <= 255 && !(112..=135).contains(&vk))
+                || matches!(vk, 0..=6 | 16..=18 | 91 | 92 | 123 | 160..=165)
+                || (i != 0 && key <= 255 && !(112..=135).contains(&vk))
             {
                 return Err("请使用 Ctrl、Alt 或 Shift 组合键，或独立功能键。F12 由系统保留。");
             }
+            if keys[..i].contains(&(key as u32)) {
+                return Err("截图、选框和内存清理不能使用同一快捷键。");
+            }
             keys[i] = key as u32;
-        }
-        if keys[0] != 0 && keys[0] == keys[1] {
-            return Err("截图和内存清理不能使用同一快捷键。");
         }
         Ok(keys)
     }
@@ -62,10 +72,10 @@ impl Settings {
         let mut result = Ok(());
         for (i, key) in keys.into_iter().enumerate() {
             if key != 0 && RegisterHotKey(owner, i as i32 + 1, modifiers(key), key & 255) == 0 {
-                result = Err(if i == 0 {
-                    "截图快捷键已被占用，请更换。"
-                } else {
-                    "清理快捷键已被占用，请更换。"
+                result = Err(match i {
+                    0 => "截图快捷键已被占用，请更换。",
+                    1 => "清理快捷键已被占用，请更换。",
+                    _ => "选框快捷键已被占用，请更换。",
                 });
             }
         }
@@ -138,9 +148,12 @@ impl Settings {
         {
             return false;
         }
-        self.0["Screenshot"]["HotKeyData"]
+        self.0["Selection"]["HotKeyData"]
             .as_u64()
-            .is_some_and(|k| k <= 0x7ffff)
+            .is_some_and(|k| k & !0x700ff == 0 && k & 255 >= 5)
+            && self.0["Screenshot"]["HotKeyData"]
+                .as_u64()
+                .is_some_and(|k| k <= 0x7ffff)
             && self.0["EyeCare"]["ScreenScope"]
                 .as_u64()
                 .is_some_and(|n| n <= 1)
@@ -209,6 +222,36 @@ unsafe fn shortcut_mode(h: HWND) {
     let custom = IsDlgButtonChecked(h, 47) != 0;
     ShowWindow(GetDlgItem(h, 48), if custom { SW_SHOW } else { SW_HIDE });
     ShowWindow(GetDlgItem(h, 51), if custom { SW_HIDE } else { SW_SHOW });
+}
+unsafe fn selection_mode(h: HWND) {
+    let mode = SendDlgItemMessageW(h, 94, CB_GETCURSEL, 0, 0);
+    let keyboard = mode == 2;
+    let enabled = IsDlgButtonChecked(h, 31) as i32;
+    let hint = if enabled == 0 {
+        ""
+    } else if keyboard {
+        "请避开应用内快捷键"
+    } else if (95..=97).any(|id| IsDlgButtonChecked(h, id) != 0) {
+        "先按修饰键，再按侧键"
+    } else if mode == 0 {
+        "单按将占用后退键"
+    } else {
+        "单按将占用前进键"
+    };
+    SetDlgItemTextW(h, 99, wide(hint).as_ptr());
+    EnableWindow(GetDlgItem(h, 94), enabled);
+    for id in 95..=98 {
+        let c = GetDlgItem(h, id);
+        EnableWindow(c, enabled);
+        ShowWindow(
+            c,
+            if keyboard == (id == 98) {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+    }
 }
 unsafe fn appearance(h: HWND, open: bool) {
     for id in [33, 35, 36, 37, 38, 42, 45, 46, 47, 48, 49, 50, 51] {
@@ -319,7 +362,7 @@ unsafe fn set_dialog_font(h: HWND) {
         .chain([76])
         .chain(52..=55)
         .chain(60..=75)
-        .chain(79..=93)
+        .chain(79..=99)
     {
         let c = GetDlgItem(h, id);
         if !c.is_null() {
@@ -339,7 +382,7 @@ unsafe fn style(h: HWND, cfg: &Settings) {
         .chain(46..=50)
         .chain([76])
         .chain(60..=75)
-        .chain(79..=93)
+        .chain(79..=98)
     {
         SetWindowTheme(
             GetDlgItem(h, id),
@@ -586,6 +629,20 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
         }
 
         set_dialog_font(h);
+        for label in ["侧键 4", "侧键 5", "键盘组合"] {
+            SendDlgItemMessageW(h, 94, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
+        }
+        let key = (*data).selection_key();
+        let mode = match key & 255 {
+            5 => 0,
+            6 => 1,
+            _ => 2,
+        };
+        SendDlgItemMessageW(h, 94, CB_SETCURSEL, mode, 0);
+        for (id, mask) in [(95, 0x20000), (96, 0x40000), (97, 0x10000)] {
+            CheckDlgButton(h, id, (key & mask != 0) as u32);
+        }
+        selection_mode(h);
         let s = &v["Screenshot"];
         let e = &v["EyeCare"];
         for (i, b) in [
@@ -595,7 +652,10 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
         ] {
             CheckDlgButton(h, i, b as u32);
         }
-        for (id, section) in [(11, s), (48, cleanup)] {
+        for (id, section) in [(11, s), (48, cleanup), (98, &v["Selection"])] {
+            if id == 98 && mode != 2 {
+                continue;
+            }
             let key = section["HotKeyData"].as_u64().unwrap_or_default() as usize;
             SendDlgItemMessageW(h, id, HKM_SETHOTKEY, (key & 255) | ((key >> 8) & 0x700), 0);
         }
@@ -627,7 +687,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
         mode_hint(h);
         SetLayeredWindowAttributes(h, 0, 247, LWA_ALPHA);
         for id in (80..=93).chain([
-            33, 35, 36, 37, 46, 47, 48, 50, 76, 79, 18, 1, 2, 11, 13, 14, 15, 16, 61, 63, 74,
+            33, 35, 36, 37, 46, 47, 48, 50, 76, 79, 18, 1, 2, 11, 13, 14, 15, 16, 61, 63, 74, 98,
         ]) {
             let c = GetDlgItem(h, id);
             let Area(_, _, w, height) = rect(c);
@@ -670,6 +730,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             style(h, &*data);
         }
         46 | 47 | 37 => shortcut_mode(h),
+        31 | 94..=97 => selection_mode(h),
         50 | 76 => appearance(h, w == 50),
         33 | 35 | 36 => mode_hint(h),
         79 => load_choices(h, &Settings::default().0["Performance"]),
@@ -697,6 +758,25 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
                 let k = SendDlgItemMessageW(h, id, HKM_GETHOTKEY, 0, 0) as u32;
                 json!((k & 255) | ((k & 0x700) << 8))
             };
+            let mode = SendDlgItemMessageW(h, 94, CB_GETCURSEL, 0, 0);
+            if mode == 2 {
+                let key = hotkey(98);
+                if key.as_u64().unwrap_or_default() & 255 > 6 {
+                    cfg.0["Selection"]["HotKeyData"] = key;
+                } else if IsDlgButtonChecked(h, 31) != 0 {
+                    warn("请在选框快捷键输入框中按下键盘组合键。");
+                    return 1;
+                }
+            } else if matches!(mode, 0 | 1) {
+                cfg.0["Selection"]["HotKeyData"] = json!(
+                    (5 + mode as u32)
+                        | (IsDlgButtonChecked(h, 95) << 17)
+                        | (IsDlgButtonChecked(h, 96) << 18)
+                        | (IsDlgButtonChecked(h, 97) << 16)
+                );
+            } else {
+                return 1;
+            }
             let s = &mut cfg.0["Screenshot"];
             s["HotKeyEnabled"] = json!(IsDlgButtonChecked(h, 10) != 0);
             s["TopMost"] = json!(IsDlgButtonChecked(h, 12) != 0);

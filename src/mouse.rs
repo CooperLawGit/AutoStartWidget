@@ -2,8 +2,8 @@ use super::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 #[derive(Default)]
 struct Gesture {
-    first: u32,
-    blocked: u32,
+    key: u32,
+    drawing: bool,
     last_event: u32,
     start: Point,
     end: Point,
@@ -19,87 +19,95 @@ fn distance(a: Point, b: Point) -> i32 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
 }
 impl Gesture {
+    fn refresh(&mut self) {
+        if !self.dirty {
+            self.dirty = true;
+            unsafe { PostMessageW(self.owner, REFRESH, 0, 0) };
+        }
+    }
     fn finish(&mut self, p: Point) {
+        self.drawing = false;
         self.end = p;
         self.fade = Some(Instant::now());
-        self.dirty = true;
+        self.refresh();
     }
-    unsafe fn event(&mut self, m: u32, p: Point, time: u32) -> bool {
-        if m == WM_MOUSEMOVE {
-            if self.first != 0 && self.blocked != 0 {
-                self.last_event = time;
-                self.end = p;
-                self.dirty = true;
-            }
-            return false;
-        }
-        let button = match m {
-            WM_LBUTTONDOWN | WM_LBUTTONUP => WM_LBUTTONDOWN,
-            WM_RBUTTONDOWN | WM_RBUTTONUP => WM_RBUTTONDOWN,
-            _ => return false,
-        };
-        if m != button {
-            if self.blocked == button {
-                self.blocked = 0;
-                if self.first != 0 {
-                    self.finish(p);
-                }
-                return true;
-            }
-            if self.first == button {
-                self.first = 0;
-                if self.blocked != 0 {
-                    self.finish(p);
-                }
-            }
-            return false;
-        }
-
-        // A fresh down supersedes a lost release. Never replay a physical click.
-        if self.blocked != 0 {
-            if self.first != 0 {
-                self.finish(p);
-            }
-            self.blocked = 0;
-            self.first = 0;
-        }
-        if APP.with(|app| {
-            app.try_borrow()
-                .map_or(true, |s| s.as_ref().is_some_and(|a| a.overlay.is_some()))
-        }) {
-            self.first = 0;
-            return false;
-        }
-        let other = if button == WM_LBUTTONDOWN {
-            VK_RBUTTON
-        } else {
-            VK_LBUTTON
-        };
-        // Only the first button reached Windows, so only its state is reliable.
-        if self.first == 0
-            || self.first == button
-            || GetAsyncKeyState(other as i32) >= 0
+    fn side(&self) -> bool {
+        matches!(self.key & 255, 5 | 6)
+    }
+    unsafe fn begin(&mut self, p: Point, time: u32) -> bool {
+        let down = |v: u16| GetAsyncKeyState(v as i32) < 0;
+        let mods = down(VK_SHIFT) as u32
+            | ((down(VK_CONTROL) as u32) << 1)
+            | ((down(VK_MENU) as u32) << 2);
+        if mods != self.key >> 16
+            || [VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+                .into_iter()
+                .any(down)
             || SetTimer(self.owner, 3, 16, Some(tick)) == 0
         {
-            self.first = button;
             return false;
         }
-        self.blocked = button;
+        memory::cancel_tap();
+        self.drawing = true;
         self.last_event = time;
         self.start = p;
         self.end = p;
         self.color = next_color(self.color);
         self.fade = None;
-        self.dirty = true;
+        self.refresh();
         true
     }
+    unsafe fn event(&mut self, m: u32, side: u16, p: Point, time: u32) -> bool {
+        if m == WM_MOUSEMOVE {
+            if self.drawing && self.end != p {
+                self.end = p;
+                self.last_event = time;
+                self.refresh();
+            }
+            return false;
+        }
+        if !matches!(m, WM_XBUTTONDOWN | WM_XBUTTONUP)
+            || !self.side()
+            || side as u32 + 4 != self.key & 255
+        {
+            return false;
+        }
+        if m == WM_XBUTTONUP {
+            let active = self.drawing;
+            if active {
+                self.finish(p);
+            }
+            return active;
+        }
+        if self.drawing {
+            self.finish(p);
+        }
+        APP.with(|app| {
+            app.try_borrow().is_ok_and(|s| {
+                s.as_ref()
+                    .is_none_or(|a| a.overlay.is_none() && a.eye.h.is_null())
+            })
+        }) && self.begin(p, time)
+    }
     unsafe fn tick(&mut self) {
-        if self.blocked != 0 && GetTickCount().wrapping_sub(self.last_event) > 30000 {
-            if self.first != 0 {
+        if self.drawing && !self.side() {
+            let p = cursor();
+            if self.end != p {
+                self.end = p;
+                self.dirty = true;
+            }
+            if GetAsyncKeyState((self.key & 255) as i32) >= 0
+                || [VK_SHIFT, VK_CONTROL, VK_MENU]
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &vk)| {
+                        self.key & (1 << (16 + i)) != 0 && GetAsyncKeyState(vk as i32) >= 0
+                    })
+            {
                 self.finish(self.end);
             }
-            self.blocked = 0;
-            self.first = 0;
+        } else if self.drawing && GetTickCount().wrapping_sub(self.last_event) > 30000 {
+            self.finish(self.end);
         }
         let age = self.fade.map_or(0, |t| t.elapsed().as_millis());
         if age >= 1050 {
@@ -133,10 +141,9 @@ impl Gesture {
                     a.1.min(b.1),
                     w,
                     h,
-                    SWP_NOACTIVATE,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 SetLayeredWindowAttributes(self.frame, 0, 255, LWA_COLORKEY | LWA_ALPHA);
-                ShowWindow(self.frame, SW_SHOWNOACTIVATE);
                 InvalidateRect(self.frame, null(), 0);
             } else if !self.frame.is_null() {
                 ShowWindow(self.frame, SW_HIDE);
@@ -150,13 +157,28 @@ impl Gesture {
                 LWA_COLORKEY | LWA_ALPHA,
             );
         }
-        if self.blocked == 0 && self.fade.is_none() {
+        if !self.drawing && self.fade.is_none() {
             KillTimer(self.owner, 3);
         }
     }
 }
+pub const REFRESH: u32 = WM_APP + 3;
+pub unsafe fn refresh() {
+    GESTURE.with(|g| {
+        if let Ok(mut g) = g.try_borrow_mut() {
+            let redraw = g.dirty;
+            g.tick();
+            let frame = g.frame;
+            drop(g);
+            // WM_PAINT must be able to borrow the gesture during a burst of moves.
+            if redraw && !frame.is_null() {
+                UpdateWindow(frame);
+            }
+        }
+    });
+}
 unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
-    GESTURE.with_borrow_mut(|g| g.tick())
+    refresh()
 }
 unsafe extern "system" fn hook(n: i32, w: usize, l: isize) -> isize {
     if n == 0 {
@@ -164,7 +186,12 @@ unsafe extern "system" fn hook(n: i32, w: usize, l: isize) -> isize {
         if data.flags & LLMHF_INJECTED == 0 {
             let consume = GESTURE.with(|g| {
                 if let Ok(mut g) = g.try_borrow_mut() {
-                    return g.event(w as u32, (data.pt.x, data.pt.y), data.time);
+                    return g.event(
+                        w as u32,
+                        (data.mouseData >> 16) as u16,
+                        (data.pt.x, data.pt.y),
+                        data.time,
+                    );
                 }
                 false
             });
@@ -191,20 +218,33 @@ pub unsafe fn paint(h: HWND, dc: HDC) -> bool {
     }
     true
 }
-pub unsafe fn enable(owner: HWND, on: bool) -> bool {
+pub unsafe fn keyboard() {
     GESTURE.with_borrow_mut(|g| {
-        if on && g.hook.is_null() {
-            g.owner = owner;
+        if g.key != 0 && !g.side() && !g.drawing {
+            g.begin(cursor(), GetTickCount());
+        }
+    });
+}
+pub unsafe fn enable(owner: HWND, key: u32) -> bool {
+    GESTURE.with_borrow_mut(|g| {
+        if g.key == key && (!g.side() || !g.hook.is_null()) {
+            return true;
+        }
+        if !g.hook.is_null() {
+            UnhookWindowsHookEx(g.hook);
+        }
+        KillTimer(owner, 3);
+        if !g.frame.is_null() {
+            DestroyWindow(g.frame);
+        }
+        *g = Gesture {
+            owner,
+            key,
+            ..Gesture::default()
+        };
+        if g.side() {
             g.hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hook), GetModuleHandleW(null()), 0);
             return !g.hook.is_null();
-        }
-        if !on && !g.hook.is_null() {
-            UnhookWindowsHookEx(g.hook);
-            KillTimer(owner, 3);
-            if !g.frame.is_null() {
-                DestroyWindow(g.frame);
-            }
-            *g = Gesture::default();
         }
         true
     })

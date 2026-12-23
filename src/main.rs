@@ -103,7 +103,12 @@ impl App {
                 );
             }
         }
-        if !mouse::enable(h, self.cfg.enabled(1)) {
+        let key = if self.cfg.enabled(1) {
+            self.cfg.selection_key()
+        } else {
+            0
+        };
+        if !mouse::enable(h, key) {
             warn("无法启用鼠标框选")
         }
         if old.is_none_or(|o| {
@@ -150,10 +155,8 @@ impl App {
                 let mut next = self.cfg.clone();
                 let i = id as usize - 1;
                 next.0["Modules"][MODULES[i]] = (!next.enabled(i)).into();
-                if id == 1 {
+                let result = if id <= 2 {
                     release_keys(h);
-                }
-                let result = if id == 1 {
                     next.register_keys(h)
                 } else {
                     Ok(())
@@ -162,7 +165,7 @@ impl App {
                     .map_err(std::io::Error::other)
                     .and_then(|_| next.save())
                 {
-                    if id == 1 {
+                    if id <= 2 {
                         release_keys(h);
                         if let Err(message) = self.cfg.register_keys(h) {
                             warn(message);
@@ -213,6 +216,9 @@ impl App {
                 }
                 WM_HOTKEY if w == 1 => {
                     PostMessageW(h, HOTKEY_CAPTURE, 0, 0);
+                }
+                WM_HOTKEY if w == 3 && self.overlay.is_none() && self.eye.h.is_null() => {
+                    mouse::keyboard();
                 }
                 HOTKEY_CAPTURE => self.capture(),
                 WM_TIMER if w == 6 => {
@@ -324,6 +330,10 @@ impl App {
     }
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    if m == mouse::REFRESH {
+        mouse::refresh();
+        return 0;
+    }
     if m == WM_PAINT {
         let mut ps = zeroed();
         let dc = BeginPaint(h, &mut ps);
@@ -430,6 +440,7 @@ unsafe fn run() {
             let mut cfg = APP.with_borrow(|s| s.as_ref().unwrap().cfg.clone());
             release_keys(h);
             memory::shortcut(h, false);
+            mouse::enable(h, 0);
             if cfg.dialog(h) {
                 APP.with_borrow_mut(|s| {
                     let app = s.as_mut().unwrap();
@@ -442,6 +453,9 @@ unsafe fn run() {
                     warn(e);
                 }
                 memory::shortcut(h, original.0["Cleanup"]["DoubleCtrl"] == true);
+                if original.enabled(1) && !mouse::enable(h, original.selection_key()) {
+                    warn("无法启用鼠标框选");
+                }
             }
             continue;
         }
@@ -449,7 +463,7 @@ unsafe fn run() {
         DispatchMessageW(&msg);
     }
     memory::shortcut(h, false);
-    mouse::enable(h, false);
+    mouse::enable(h, 0);
     release_keys(h);
     WTSUnRegisterSessionNotification(h);
     if let Some(mut app) = APP.take() {

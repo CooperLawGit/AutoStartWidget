@@ -121,6 +121,9 @@ thread_local! {
  static TAP:RefCell<CtrlTap>=RefCell::default();
  static OWNER:std::cell::Cell<HWND>=const{std::cell::Cell::new(null_mut())};
 }
+pub fn cancel_tap() {
+    TAP.replace(CtrlTap::default());
+}
 unsafe extern "system" fn keyboard(code: i32, w: usize, l: isize) -> isize {
     if code == HC_ACTION as i32 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
@@ -145,7 +148,7 @@ pub unsafe fn shortcut(owner: HWND, on: bool) {
     if on == !HOOK.get().is_null() {
         return;
     }
-    TAP.replace(CtrlTap::default());
+    cancel_tap();
     OWNER.set(owner);
     if on {
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), GetModuleHandleW(null()), 0);
