@@ -3,8 +3,8 @@
 1 RT_MANIFEST "widget.manifest"
 1 ICON "assets/DeskBox.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,8 +14,8 @@ BEGIN
   BEGIN
    VALUE "ProductName", "DeskBox · 桌面百宝箱"
    VALUE "FileDescription", "DeskBox · 桌面百宝箱"
-   VALUE "ProductVersion", "0.1.0"
-   VALUE "FileVersion", "0.1.0"
+   VALUE "ProductVersion", "0.1.1"
+   VALUE "FileVersion", "0.1.1"
   END
  END
  BLOCK "VarFileInfo"
@@ -26,7 +26,7 @@ END
 2 DIALOGEX 0,0,558,280
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
 EXSTYLE WS_EX_LAYERED
-CAPTION "DeskBox · 桌面百宝箱   0.1.0"
+CAPTION "DeskBox · 桌面百宝箱   0.1.1"
 FONT 9,"Microsoft YaHei UI"
 BEGIN
  CONTROL "设置",40,"Static",SS_OWNERDRAW,12,5,90,20

@@ -2,11 +2,13 @@
 
 常驻 Windows 托盘的小工具合集，集成截图贴片、鼠标框选、护眼提醒、内存清理和任务栏监控。
 
-[下载 v0.1.0](https://github.com/CooperLawGit/DeskBox/releases/tag/v0.1.0) · [x64](https://github.com/CooperLawGit/DeskBox/releases/download/v0.1.0/DeskBox-x64.exe) · [x32](https://github.com/CooperLawGit/DeskBox/releases/download/v0.1.0/DeskBox-x32.exe)
+[下载 v0.1.1](https://github.com/CooperLawGit/DeskBox/releases/tag/v0.1.1) · [x64](https://github.com/CooperLawGit/DeskBox/releases/download/v0.1.1/DeskBox-x64.exe) · [x32](https://github.com/CooperLawGit/DeskBox/releases/download/v0.1.1/DeskBox-x32.exe)
 
 下载对应系统架构的 EXE，双击即可运行。设置保存在 `%LOCALAPPDATA%\DeskBox\settings.json`。
 
-单击托盘图标打开设置，右键打开快捷菜单。右上角的显示器、太阳和月亮分别表示跟随系统、浅色和深色。点击图标预览，保存后生效。鼠标选框每次从五色中随机选择一种，拖动和渐隐时保持同色。
+单击托盘图标打开设置，右键打开快捷菜单。右上角的显示器、太阳和月亮分别表示跟随系统、浅色和深色。点击图标预览，保存后生效。
+
+开启“鼠标选框”后，同时按住左右键并拖动即可画框，松开任一键后渐隐。每次从五色中随机选择一种。为保证普通点击和拖动正常，DeskBox 只拦截后按的键，前台应用仍可能响应先按的键。
 
 ## 任务栏与内存清理
 
