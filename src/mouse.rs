@@ -181,9 +181,10 @@ unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
     refresh()
 }
 unsafe extern "system" fn hook(n: i32, w: usize, l: isize) -> isize {
-    if n == 0 {
+    if n == HC_ACTION as i32 && matches!(w as u32, WM_XBUTTONDOWN | WM_XBUTTONUP | WM_MOUSEMOVE) {
         let data = &*(l as *const MSLLHOOKSTRUCT);
-        if data.flags & LLMHF_INJECTED == 0 {
+        // Mouse utilities can forward XBUTTON events with LLMHF_INJECTED.
+        if data.flags & LLMHF_LOWER_IL_INJECTED == 0 {
             let consume = GESTURE.with(|g| {
                 if let Ok(mut g) = g.try_borrow_mut() {
                     return g.event(
