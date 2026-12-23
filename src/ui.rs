@@ -4,6 +4,35 @@ pub unsafe fn rect(h: HWND) -> Area {
     GetWindowRect(h, &mut r);
     Area(r.left, r.top, r.right - r.left, r.bottom - r.top)
 }
+pub unsafe fn drag_window(h: HWND, offset: &mut Option<Point>, m: u32, w: usize, p: Point) {
+    match m {
+        WM_LBUTTONDOWN => {
+            let a = rect(h);
+            *offset = Some((p.0 - a.0, p.1 - a.1));
+            SetCapture(h);
+        }
+        WM_MOUSEMOVE if w & 1 != 0 && GetCapture() == h => {
+            if let Some((x, y)) = *offset {
+                SetWindowPos(
+                    h,
+                    null_mut(),
+                    p.0 - x,
+                    p.1 - y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER,
+                );
+            }
+        }
+        WM_LBUTTONUP | WM_CANCELMODE | WM_CAPTURECHANGED => {
+            *offset = None;
+            if GetCapture() == h {
+                ReleaseCapture();
+            }
+        }
+        _ => (),
+    }
+}
 pub unsafe fn desktop() -> Area {
     Area(
         GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -139,7 +168,7 @@ unsafe fn notify_icon(h: HWND, cmd: u32, icon: HICON) -> bool {
     }
     Shell_NotifyIconW(cmd, &data) != 0
 }
-unsafe fn item(m: HMENU, id: u32, text: &str, checked: bool) {
+pub unsafe fn item(m: HMENU, id: u32, text: &str, checked: bool) {
     AppendMenuW(
         m,
         if checked { MF_CHECKED } else { 0 },
@@ -147,7 +176,7 @@ unsafe fn item(m: HMENU, id: u32, text: &str, checked: bool) {
         wide(text).as_ptr(),
     );
 }
-pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin]) -> u32 {
+pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin], paused: bool) -> u32 {
     let m = CreatePopupMenu();
     if pin {
         for (id, name) in [
@@ -161,6 +190,12 @@ pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin]) -> u32 {
             (37, "垂直翻转"),
         ] {
             item(m, id, name, false)
+        }
+        if cfg.tool(OCR) {
+            item(m, 48, "提取文字", false)
+        }
+        if cfg.tool(EDIT) {
+            item(m, 49, "标注…", false)
         }
     } else {
         item(
@@ -185,6 +220,26 @@ pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin]) -> u32 {
             item(m, 6, "立即护眼", false)
         }
 
+        for i in STANDALONE {
+            if cfg.tool(i) {
+                item(m, 40 + i as u32, TOOLS[i].1, false)
+            }
+        }
+        if cfg.tool(HISTORY) {
+            item(
+                m,
+                50,
+                if paused {
+                    "恢复剪贴板记录"
+                } else {
+                    "暂停剪贴板记录"
+                },
+                false,
+            )
+        }
+        if cfg.tool(LIVE) {
+            item(m, 47, "取消动态贴片穿透", false)
+        }
         item(m, 9, "开机自启", startup());
     }
     if !bin.is_empty() {

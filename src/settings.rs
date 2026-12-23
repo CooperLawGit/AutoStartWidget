@@ -6,21 +6,152 @@ use windows_sys::Win32::{
     UI::Controls::{Dialogs::*, *},
 };
 thread_local! {static DIALOG_FONT:std::cell::Cell<HFONT>=const{std::cell::Cell::new(null_mut())};}
-
+// Page boundaries follow the control order in widget.rc, including static labels.
+unsafe fn show_tab(h: HWND, tab: i32) {
+    CheckRadioButton(h, 104, 109, tab);
+    let mut page = 0;
+    let mut c = GetWindow(h, GW_CHILD);
+    while !c.is_null() {
+        page = match GetDlgCtrlID(c) {
+            30 => 104,
+            31 => 105,
+            114 => 106,
+            32 => 107,
+            45 => 108,
+            76 => -1,
+            137 => 109,
+            _ => page,
+        };
+        if page != 0 {
+            ShowWindow(c, if tab == page { SW_SHOW } else { SW_HIDE });
+        }
+        c = GetWindow(c, GW_HWNDNEXT);
+    }
+    if tab == 105 {
+        selection_mode(h)
+    }
+    if tab == 108 {
+        shortcut_mode(h)
+    }
+    SetFocus(GetDlgItem(h, tab));
+    RedrawWindow(
+        h,
+        null(),
+        null_mut(),
+        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+    );
+}
 #[derive(Clone)]
 pub struct Settings(pub Value);
 impl Default for Settings {
     fn default() -> Self {
-        Self(json!({
+        let mut v = json!({
         "Cleanup":{"DoubleCtrl":false,"HotKeyEnabled":false,"HotKeyData":196685},
         "Performance":{"Capsule":false,"LabelColor":"color","ValueColor":"single","LabelRgb":"#46CFF4","ValueRgb":"#FFFFFF","Format":"compact","FontSize":11,"FontBold":true,"Font":"Microsoft YaHei UI","Opacity":100,"Offset":0,"Left":false},
         "Modules":{"ScreenshotEnabled":true,"MouseSelectionEnabled":true,"EyeCareEnabled":true,"MemoryCleanupEnabled":false},
         "Selection":{"HotKeyData":131078},
         "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131121,"TopMost":true,"SaveDirectory":null},
         "EyeCare":{"WorkMinutes":20,"BreakSeconds":20,"ScreenScope":0,"Tips":"看看 20 英尺（约 6 米）外，放松眼睛。","BackgroundMediaPath":null}
-        }))
+        });
+        for (key, _) in TOOLS {
+            v[key] = json!({"Enabled":false});
+        }
+        for i in STANDALONE {
+            v[TOOLS[i].0]["HotKeyData"] = json!(0);
+        }
+        v["Picker"]["Format"] = json!(0);
+        v["History"]["Limit"] = json!(50);
+        v["History"]["Text"] = json!(true);
+        v["History"]["Image"] = json!(true);
+        Self(v)
     }
 }
+pub const TOOLS: [(&str, &str); 7] = [
+    ("Picker", "屏幕取色"),
+    ("Annotate", "截图标注"),
+    ("Pen", "屏幕画笔"),
+    ("Ocr", "文字识别"),
+    ("History", "剪贴板历史"),
+    ("Scroll", "滚动长截图"),
+    ("Live", "动态贴片"),
+];
+pub const PICK: usize = 0;
+pub const EDIT: usize = 1;
+pub const PEN: usize = 2;
+pub const OCR: usize = 3;
+pub const HISTORY: usize = 4;
+pub const SCROLL: usize = 5;
+pub const LIVE: usize = 6;
+pub const CAPTURE_TOOLS: [usize; 5] = [SCROLL, LIVE, EDIT, OCR, PICK];
+pub const STANDALONE: [usize; 2] = [PEN, HISTORY];
+// Order matches the global WM_HOTKEY IDs, starting at 1.
+const HOTKEYS: [(i32, &str); 5] = [
+    (11, "Screenshot"),
+    (48, "Cleanup"),
+    (98, "Selection"),
+    (122, TOOLS[PEN].0),
+    (124, TOOLS[HISTORY].0),
+];
+
+unsafe fn enable_tools(h: HWND) {
+    let checked = |id| IsDlgButtonChecked(h, id) != 0;
+    let capture = checked(30);
+    for i in CAPTURE_TOOLS {
+        EnableWindow(GetDlgItem(h, 110 + i as i32), capture as i32);
+    }
+    for id in [10, 12] {
+        EnableWindow(GetDlgItem(h, id), capture as i32);
+    }
+    EnableWindow(GetDlgItem(h, 11), (capture && checked(10)) as i32);
+    EnableWindow(GetDlgItem(h, 131), (capture && checked(110)) as i32);
+    for id in [122, 124, 133, 134, 135] {
+        EnableWindow(
+            GetDlgItem(h, id),
+            checked(if id == 122 { 112 } else { 114 }) as i32,
+        );
+    }
+}
+unsafe fn load_tool_controls(h: HWND, c: &Settings) {
+    for (i, (key, _)) in TOOLS.iter().enumerate() {
+        CheckDlgButton(h, 110 + i as i32, (c.0[key]["Enabled"] == true) as u32);
+    }
+    for s in ["HEX", "RGB", "Unity Color"] {
+        SendDlgItemMessageW(h, 131, CB_ADDSTRING, 0, wide(s).as_ptr() as isize);
+    }
+    SendDlgItemMessageW(
+        h,
+        131,
+        CB_SETCURSEL,
+        c.0["Picker"]["Format"].as_u64().unwrap_or(0) as usize,
+        0,
+    );
+    SetDlgItemInt(h, 133, c.limit() as u32, 0);
+    for (id, key) in [(134, "Text"), (135, "Image")] {
+        CheckDlgButton(h, id, (c.0["History"][key] != false) as u32);
+    }
+    enable_tools(h);
+}
+unsafe fn save_tool_controls(h: HWND, c: &mut Settings) -> bool {
+    let n = GetDlgItemInt(h, 133, null_mut(), 0);
+    if !(1..=200).contains(&n)
+        || (IsDlgButtonChecked(h, 114) != 0
+            && IsDlgButtonChecked(h, 134) + IsDlgButtonChecked(h, 135) == 0)
+    {
+        show_tab(h, 106);
+        warn("请设置 1–200 条历史，并选择记录类型。");
+        return false;
+    }
+    for (i, (key, _)) in TOOLS.iter().enumerate() {
+        c.0[key]["Enabled"] = json!(IsDlgButtonChecked(h, 110 + i as i32) != 0);
+    }
+    c.0["Picker"]["Format"] = json!(SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0));
+    c.0["History"]["Limit"] = json!(n);
+    for (id, key) in [(134, "Text"), (135, "Image")] {
+        c.0["History"][key] = json!(IsDlgButtonChecked(h, id) != 0);
+    }
+    true
+}
+
 pub const MODULES: [&str; 4] = [
     "ScreenshotEnabled",
     "MouseSelectionEnabled",
@@ -31,21 +162,37 @@ fn modifiers(key: u32) -> u32 {
     MOD_NOREPEAT | ((key >> 16) & 2) | ((key >> 14) & 4) | ((key >> 18) & 1)
 }
 pub unsafe fn release_keys(owner: HWND) {
-    for id in [1, 2, 3] {
+    for id in 1..=HOTKEYS.len() as i32 {
         UnregisterHotKey(owner, id);
     }
 }
 impl Settings {
+    pub fn topmost(&self) -> bool {
+        self.0["Screenshot"]["TopMost"] == true
+    }
     pub fn selection_key(&self) -> u32 {
         self.0["Selection"]["HotKeyData"]
             .as_u64()
             .unwrap_or_default() as u32
     }
-    fn keys(&self) -> Result<[u32; 3], &'static str> {
-        let mut keys = [0; 3];
-        for (i, name) in ["Screenshot", "Cleanup", "Selection"].iter().enumerate() {
-            let s = &self.0[*name];
-            if i == 2 {
+    pub fn tool(&self, i: usize) -> bool {
+        self.0[TOOLS[i].0]["Enabled"] == true && (self.enabled(0) || STANDALONE.contains(&i))
+    }
+    pub fn limit(&self) -> usize {
+        self.0["History"]["Limit"]
+            .as_u64()
+            .unwrap_or(50)
+            .clamp(1, 200) as usize
+    }
+    fn keys(&self) -> Result<[u32; 5], &'static str> {
+        let mut keys = [0; 5];
+        for (i, (_, name)) in HOTKEYS.into_iter().enumerate() {
+            let s = &self.0[name];
+            if i >= 3 {
+                if !self.tool(STANDALONE[i - 3]) || s["HotKeyData"] == 0 {
+                    continue;
+                }
+            } else if i == 2 {
                 if !self.enabled(1) || matches!(self.selection_key() & 255, 5 | 6) {
                     continue;
                 }
@@ -61,7 +208,7 @@ impl Settings {
                 return Err("请使用 Ctrl、Alt 或 Shift 组合键，或独立功能键。F12 由系统保留。");
             }
             if keys[..i].contains(&(key as u32)) {
-                return Err("截图、选框和内存清理不能使用同一快捷键。");
+                return Err("已启用的功能不能使用同一快捷键。");
             }
             keys[i] = key as u32;
         }
@@ -75,7 +222,8 @@ impl Settings {
                 result = Err(match i {
                     0 => "截图快捷键已被占用，请更换。",
                     1 => "清理快捷键已被占用，请更换。",
-                    _ => "选框快捷键已被占用，请更换。",
+                    2 => "选框快捷键已被占用，请更换。",
+                    _ => "快捷键已被占用，请更换。",
                 });
             }
         }
@@ -130,6 +278,18 @@ impl Settings {
         Ok(cfg)
     }
     fn valid(&self) -> bool {
+        if !self.0["Picker"]["Format"].as_u64().is_some_and(|f| f <= 2)
+            || !self.0["History"]["Limit"]
+                .as_u64()
+                .is_some_and(|n| (1..=200).contains(&n))
+            || STANDALONE.into_iter().any(|i| {
+                !self.0[TOOLS[i].0]["HotKeyData"]
+                    .as_u64()
+                    .is_some_and(|k| k & !0x700ff == 0)
+            })
+        {
+            return false;
+        }
         let p = &self.0["Performance"];
         if GROUPS
             .iter()
@@ -333,41 +493,16 @@ unsafe fn load_choices(h: HWND, p: &Value) {
     update_choices(h);
 }
 unsafe fn set_dialog_font(h: HWND) {
-    let dpi = GetDpiForWindow(h) as i32;
-    let size = 15;
-    let font = CreateFontW(
-        -(size * dpi / 96),
-        0,
-        0,
-        0,
-        600,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        w!("Microsoft YaHei UI"),
-    );
+    let font = panel::font(h, 14, 400, false);
     if font.is_null() {
         return;
     }
     let old = DIALOG_FONT.replace(font);
-    for id in (1..=2)
-        .chain(10..=18)
-        .chain(30..=38)
-        .chain(46..=50)
-        .chain([76])
-        .chain(52..=55)
-        .chain(60..=75)
-        .chain(79..=99)
-    {
-        let c = GetDlgItem(h, id);
-        if !c.is_null() {
-            SendMessageW(c, WM_SETFONT, font as _, 1);
-        }
+    let mut c = GetWindow(h, GW_CHILD);
+    while !c.is_null() {
+        SendMessageW(c, WM_SETFONT, font as _, 0);
+        panel::decorate(c);
+        c = GetWindow(c, GW_HWNDNEXT);
     }
     if !old.is_null() {
         DeleteObject(old);
@@ -376,14 +511,9 @@ unsafe fn set_dialog_font(h: HWND) {
 unsafe fn style(h: HWND, cfg: &Settings) {
     let dark = panel::dark(cfg.theme());
     panel::title(h, dark);
-    for id in (1..=2)
-        .chain(10..=18)
-        .chain(30..=38)
-        .chain(46..=50)
-        .chain([76])
-        .chain(60..=75)
-        .chain(79..=98)
-    {
+    for id in [
+        10, 12, 17, 66, 95, 96, 97, 134, 135, 68, 71, 94, 131, 13, 14, 15, 16, 61, 63, 74, 133,
+    ] {
         SetWindowTheme(
             GetDlgItem(h, id),
             if dark {
@@ -403,203 +533,37 @@ unsafe fn style(h: HWND, cfg: &Settings) {
 }
 unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize {
     let data = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Settings;
-    if !data.is_null() && msg == WM_ERASEBKGND {
-        let dc = w as HDC;
-        let dark = panel::dark((*data).theme());
-        let mut r = zeroed();
-        GetClientRect(h, &mut r);
-        let state = SaveDC(dc);
-        let brush = GetStockObject(DC_BRUSH);
-        SetDCBrushColor(dc, if dark { 0x242221 } else { 0xf8f6f4 });
-        FillRect(dc, &r, brush);
-        SelectObject(dc, brush);
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCPenColor(dc, if dark { 0x443e39 } else { 0xe9e4df });
-        SetDCBrushColor(dc, if dark { 0x302c29 } else { 0xffffff });
-        let advanced = GetWindowLongW(GetDlgItem(h, 76), GWL_STYLE) as u32 & WS_VISIBLE != 0;
-        let right: &[_] = if advanced {
-            &[(298, 28, 548, 242)]
-        } else {
-            &[(298, 28, 548, 125), (298, 133, 548, 242)]
-        };
-        for (left, top, right, bottom) in
-            [(10, 28, 292, 68), (10, 73, 292, 134), (10, 139, 292, 242)]
-                .into_iter()
-                .chain(right.iter().copied())
-        {
-            let mut card = RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            MapDialogRect(h, &mut card);
-            RoundRect(dc, card.left, card.top, card.right, card.bottom, 22, 22);
-        }
-        RestoreDC(dc, state);
-        return 1;
-    }
-    if !data.is_null() && msg == WM_DRAWITEM && (41..=45).contains(&w) {
-        let item = &*(l as *const DRAWITEMSTRUCT);
-        let dc = item.hDC;
-        let dark = panel::dark((*data).theme());
-        let index = w - 41;
-        let icons = [
-            w!("\u{e713}"),
-            w!("\u{e950}"),
-            w!("\u{e722}"),
-            w!("\u{e7b3}"),
-            w!("\u{e74d}"),
-        ];
-        let colors = if dark {
-            [0xffbd80, 0xd8df48, 0x78baff, 0x89da66, 0xf389d3]
-        } else {
-            [0xb76815, 0x888000, 0x1264ba, 0x368322, 0xb3458b]
-        };
-        SetDCBrushColor(dc, if dark { 0x302c29 } else { 0xffffff });
-        FillRect(dc, &item.rcItem, GetStockObject(DC_BRUSH));
-        SetBkMode(dc, TRANSPARENT as i32);
-        let mut r = item.rcItem;
-        let size = (r.bottom - r.top) * 11 / 20;
-        let mut name = [0; 32];
-        GetWindowTextW(item.hwndItem, name.as_mut_ptr(), 32);
-        for icon in [true, false] {
-            let font = CreateFontW(
-                -size,
-                0,
-                0,
-                0,
-                if icon { 400 } else { 700 },
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                if icon {
-                    w!("Segoe MDL2 Assets")
-                } else {
-                    w!("Microsoft YaHei UI")
-                },
-            );
-            let old = SelectObject(dc, font);
-            SetTextColor(
-                dc,
-                if icon {
-                    colors[index]
-                } else if dark {
-                    0xfff8f4
-                } else {
-                    0x332922
-                },
-            );
-            DrawTextW(
-                dc,
-                if icon { icons[index] } else { name.as_ptr() },
-                -1,
-                &mut r,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-            );
-            SelectObject(dc, old);
-            DeleteObject(font);
-            r.left += size * 3 / 2;
-        }
-        return 1;
-    }
-    if !data.is_null() && msg == WM_SETTINGCHANGE {
-        style(h, &*data);
-    }
-    if !data.is_null() && msg == WM_DRAWITEM && ((20..=22).contains(&w) || w == 40) {
-        let item = &*(l as *const DRAWITEMSTRUCT);
-        let dc = item.hDC;
-        let mode = (*data).theme();
-        let active = w != 40 && mode == panel::THEMES[w - 20];
-        let dark = panel::dark(mode);
-        let bg = match (active, dark) {
-            (true, true) => 0x524130,
-            (true, false) => 0xfcead4,
-            (false, true) => 0x242221,
-            _ => 0xf8f6f4,
-        };
-        SetDCBrushColor(dc, bg);
-        FillRect(dc, &item.rcItem, GetStockObject(DC_BRUSH));
-        SetTextColor(
-            dc,
-            match (active, dark) {
-                (true, true) => 0xffd38a,
-                (true, false) => 0x984f00,
-                (_, true) => 0xececec,
-                _ => 0x504840,
-            },
-        );
-        let font = CreateFontW(
-            -((item.rcItem.bottom - item.rcItem.top) * 5 / 10),
-            0,
-            0,
-            0,
-            if w == 40 { 600 } else { 400 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            if w == 40 {
-                w!("Microsoft YaHei UI")
-            } else {
-                w!("Segoe MDL2 Assets")
-            },
-        );
-        let old = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT as i32);
-        let mut r = item.rcItem;
-        DrawTextW(
-            dc,
-            if w == 40 {
-                w!("设置")
-            } else {
-                [w!("\u{e7f4}"), w!("\u{e706}"), w!("\u{e708}")][w - 20]
-            },
-            -1,
-            &mut r,
-            DT_SINGLELINE | DT_VCENTER | if w == 40 { DT_LEFT } else { DT_CENTER },
-        );
-        if item.itemState & ODS_FOCUS != 0 {
-            DrawFocusRect(dc, &r);
-        }
-        SelectObject(dc, old);
-        DeleteObject(font);
-        return 1;
-    }
-    if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN) {
-        let settings = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Settings;
-        if !settings.is_null() {
-            let dark = panel::dark((*settings).theme());
-            let dc = w as HDC;
-            let color = if !dark && msg == WM_CTLCOLOREDIT {
-                0xf6f3ef
-            } else if !dark {
-                0xffffff
-            } else if msg == WM_CTLCOLOREDIT {
-                0x393533
-            } else {
-                0x302c29
-            };
-            SetBkColor(dc, color);
-            SetTextColor(dc, if dark { 0xffffff } else { 0x352e29 });
-            SetDCBrushColor(dc, color);
-            return GetStockObject(DC_BRUSH) as isize;
+    if !data.is_null() {
+        match msg {
+            WM_ERASEBKGND => {
+                panel::background(h, w as HDC, panel::dark((*data).theme()));
+                return 1;
+            }
+            WM_DRAWITEM => {
+                let item = &*(l as *const DRAWITEMSTRUCT);
+                panel::draw(
+                    item.hwndItem,
+                    item.hDC,
+                    &*data,
+                    item.itemState & ODS_FOCUS != 0,
+                );
+                return 1;
+            }
+            WM_SETTINGCHANGE => style(h, &*data),
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
+                return panel::control_color(l as HWND, w as HDC, panel::dark((*data).theme()))
+            }
+            _ => (),
         }
     }
     if msg == WM_INITDIALOG {
         SendMessageW(h, WM_SETICON, ICON_SMALL as usize, app_icon() as isize);
-        spin_if_enabled(GetWindow(h, GW_OWNER));
+        let owner = GetWindow(h, GW_OWNER);
+        if !owner.is_null() {
+            spin_if_enabled(owner);
+        }
         SetWindowLongPtrW(h, GWLP_USERDATA, l as _);
-        let data = l as *const Settings;
+        let data = l as *mut Settings;
         let v = &(*data).0;
         style(h, &*data);
 
@@ -652,11 +616,11 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
         ] {
             CheckDlgButton(h, i, b as u32);
         }
-        for (id, section) in [(11, s), (48, cleanup), (98, &v["Selection"])] {
+        for (id, section) in HOTKEYS {
             if id == 98 && mode != 2 {
                 continue;
             }
-            let key = section["HotKeyData"].as_u64().unwrap_or_default() as usize;
+            let key = v[section]["HotKeyData"].as_u64().unwrap_or_default() as usize;
             SendDlgItemMessageW(h, id, HKM_SETHOTKEY, (key & 255) | ((key >> 8) & 0x700), 0);
         }
         for (i, t) in [
@@ -683,43 +647,23 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             );
         }
         load_choices(h, &v["Performance"]);
-        appearance(h, false);
+        load_tool_controls(h, &*data);
+        SetDlgItemTextW(
+            h,
+            140,
+            wide(&format!(
+                "当前版本  v{}    ·    Windows {} 位",
+                env!("CARGO_PKG_VERSION"),
+                usize::BITS
+            ))
+            .as_ptr(),
+        );
+        show_tab(h, 104);
         mode_hint(h);
-        SetLayeredWindowAttributes(h, 0, 247, LWA_ALPHA);
-        for id in (80..=93).chain([
-            33, 35, 36, 37, 46, 47, 48, 50, 76, 79, 18, 1, 2, 11, 13, 14, 15, 16, 61, 63, 74, 98,
-        ]) {
-            let c = GetDlgItem(h, id);
-            let Area(_, _, w, height) = rect(c);
-            if matches!(id, 13..=16 | 61 | 63 | 74) {
-                SetWindowLongW(
-                    c,
-                    GWL_EXSTYLE,
-                    GetWindowLongW(c, GWL_EXSTYLE) & !(WS_EX_CLIENTEDGE as i32),
-                );
-                SetWindowLongW(
-                    c,
-                    GWL_STYLE,
-                    GetWindowLongW(c, GWL_STYLE) & !(WS_BORDER as i32),
-                );
-                SetWindowPos(
-                    c,
-                    null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-                );
-                SendMessageW(c, EM_SETMARGINS, 3, 6 | (6 << 16));
-            }
-            let radius = height / 2;
-            let region = CreateRoundRectRgn(0, 0, w + 1, height + 1, radius, radius);
-            if SetWindowRgn(c, region, 1) == 0 {
-                DeleteObject(region);
-            }
+        for id in [13, 14, 15, 16, 61, 63, 74, 133] {
+            SendDlgItemMessageW(h, id, EM_SETMARGINS, 3, 8 | (8 << 16));
         }
-        return 1;
+        return 0;
     }
     if msg != WM_COMMAND {
         return 0;
@@ -729,6 +673,9 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             (&mut *data).0["Theme"] = json!(panel::THEMES[w - 20]);
             style(h, &*data);
         }
+        104..=109 if w >> 16 == 0 => show_tab(h, w as i32),
+        143..=145 if w >> 16 == 0 => update::action(h, w),
+        10 | 30 | 110..=116 => enable_tools(h),
         46 | 47 | 37 => shortcut_mode(h),
         31 | 94..=97 => selection_mode(h),
         50 | 76 => appearance(h, w == 50),
@@ -744,11 +691,13 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             }
         }
         IDOK => {
-            let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Settings;
-            if p.is_null() {
+            if data.is_null() {
                 return 0;
             }
-            let mut cfg = (*p).clone();
+            let mut cfg = (*data).clone();
+            if !save_tool_controls(h, &mut cfg) {
+                return 1;
+            }
             let text = |id| {
                 let mut buf = [0u16; 32768];
                 let n = GetDlgItemTextW(h, id, buf.as_mut_ptr(), buf.len() as i32);
@@ -758,6 +707,11 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
                 let k = SendDlgItemMessageW(h, id, HKM_GETHOTKEY, 0, 0) as u32;
                 json!((k & 255) | ((k & 0x700) << 8))
             };
+            for (id, section) in HOTKEYS {
+                if id != 98 {
+                    cfg.0[section]["HotKeyData"] = hotkey(id);
+                }
+            }
             let mode = SendDlgItemMessageW(h, 94, CB_GETCURSEL, 0, 0);
             if mode == 2 {
                 let key = hotkey(98);
@@ -780,7 +734,6 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             let s = &mut cfg.0["Screenshot"];
             s["HotKeyEnabled"] = json!(IsDlgButtonChecked(h, 10) != 0);
             s["TopMost"] = json!(IsDlgButtonChecked(h, 12) != 0);
-            s["HotKeyData"] = hotkey(11);
             let e = &mut cfg.0["EyeCare"];
             e["WorkMinutes"] = json!(text(13).trim().parse::<f64>().ok());
             e["BreakSeconds"] = json!(text(14).trim().parse::<f64>().ok());
@@ -822,6 +775,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
                 return 1;
             }
             if !path.is_empty() && Image::load(&path).is_none() {
+                show_tab(h, 107);
                 warn("无法打开背景图片。");
                 return 1;
             }
@@ -831,9 +785,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             for (i, k) in MODULES.iter().take(3).enumerate() {
                 cfg.0["Modules"][k] = json!(IsDlgButtonChecked(h, 30 + i as i32) != 0);
             }
-            let cleanup = &mut cfg.0["Cleanup"];
-            cleanup["HotKeyEnabled"] = json!(IsDlgButtonChecked(h, 47) != 0);
-            cleanup["HotKeyData"] = hotkey(48);
+            cfg.0["Cleanup"]["HotKeyEnabled"] = json!(IsDlgButtonChecked(h, 47) != 0);
             let owner = GetWindow(h, GW_OWNER);
             if let Err(e) = cfg.register_keys(owner) {
                 release_keys(owner);
@@ -848,7 +800,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             if (IsDlgButtonChecked(h, 34) != 0) != startup() {
                 toggle_startup();
             }
-            *p = cfg;
+            *data = cfg;
             EndDialog(h, 1);
         }
         _ => return 0,

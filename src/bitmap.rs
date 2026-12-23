@@ -20,6 +20,23 @@ unsafe fn publish(owner: HWND, format: u32, block: HGLOBAL) -> bool {
     false
 }
 
+pub unsafe fn text(owner: HWND, s: &str) -> bool {
+    let data = wide(s);
+    let block = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
+    if block.is_null() {
+        return false;
+    }
+    let dst = GlobalLock(block).cast::<u16>();
+    if !dst.is_null() {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+        GlobalUnlock(block);
+        if publish(owner, 13, block) {
+            return true;
+        }
+    }
+    GlobalFree(block);
+    false
+}
 fn graphics_ready() -> bool {
     thread_local! {static RUNTIME:Option<GraphicsRuntime>=unsafe{GraphicsRuntime::start()};}
     RUNTIME.with(Option::is_some)
@@ -52,7 +69,7 @@ impl Image {
 
 // Keep the original pixels selected into one memory DC for repaint and exact crops.
 pub struct Bitmap {
-    dc: HDC,
+    pub dc: HDC,
     handle: HBITMAP,
     old: HGDIOBJ,
     pub w: i32,
@@ -68,6 +85,71 @@ impl Drop for Bitmap {
     }
 }
 impl Bitmap {
+    pub unsafe fn pixels(&self) -> Option<Vec<u32>> {
+        let mut pixels = vec![
+            0;
+            (self.w as usize)
+                .checked_mul(self.h as usize)
+                .filter(|&n| n <= 32_000_000)?
+        ];
+        let mut info = Self::info(self.w, self.h);
+        SelectObject(self.dc, self.old);
+        let lines = GetDIBits(
+            self.dc,
+            self.handle,
+            0,
+            self.h as u32,
+            pixels.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        SelectObject(self.dc, self.handle);
+        (lines == self.h).then_some(pixels)
+    }
+    pub fn info(w: i32, h: i32) -> BITMAPINFO {
+        let mut info: BITMAPINFO = unsafe { zeroed() };
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info
+    }
+    pub unsafe fn from_pixels(w: i32, p: &[u32]) -> Option<Self> {
+        if w <= 0 || p.is_empty() || !p.len().is_multiple_of(w as usize) || p.len() > 32_000_000 {
+            return None;
+        }
+        let h = (p.len() / w as usize) as i32;
+        let mut ptr = null_mut();
+        let handle = CreateDIBSection(
+            null_mut(),
+            &Self::info(w, h),
+            DIB_RGB_COLORS,
+            &mut ptr,
+            null_mut(),
+            0,
+        );
+        let bmp = Self::attach(null_mut(), handle, w, h)?;
+        std::ptr::copy_nonoverlapping(p.as_ptr(), ptr.cast(), p.len());
+        Some(bmp)
+    }
+    pub unsafe fn clipboard_image(handle: HBITMAP) -> Option<Self> {
+        let mut b: BITMAP = zeroed();
+        if handle.is_null()
+            || GetObjectW(
+                handle,
+                size_of::<BITMAP>() as i32,
+                (&mut b as *mut BITMAP).cast(),
+            ) == 0
+            || b.bmWidth <= 0
+            || b.bmHeight <= 0
+            || i64::from(b.bmWidth) * i64::from(b.bmHeight) > 8_388_608
+        {
+            return None;
+        }
+        let copy = CopyImage(handle, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+        Self::attach(null_mut(), copy, b.bmWidth, b.bmHeight)
+    }
     unsafe fn attach(src: HDC, handle: HBITMAP, w: i32, h: i32) -> Option<Self> {
         if handle.is_null() {
             return None;

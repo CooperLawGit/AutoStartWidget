@@ -43,13 +43,109 @@ unsafe fn markers(dc: HDC, Area(x, y, w, h): Area) {
     }
 }
 
+struct Toolbar {
+    tools: Vec<usize>,
+    selected: usize,
+    bottom: bool,
+    unit: i32,
+}
+impl Toolbar {
+    fn new(cfg: &Settings, dpi: u32) -> Self {
+        let tools = CAPTURE_TOOLS.into_iter().filter(|&i| cfg.tool(i)).collect();
+        Self {
+            tools,
+            selected: 0,
+            bottom: false,
+            unit: (dpi.max(96) as i32 * 42 + 48) / 96,
+        }
+    }
+    fn area(&self, Area(x, y, w, h): Area) -> Area {
+        let slots = self.tools.len() as i32 * 2 + 3;
+        let width = slots * self.unit.min(w / slots);
+        let top = if self.bottom {
+            y + h - self.unit - 16
+        } else {
+            y + 16
+        };
+        Area(x + (w - width) / 2, top, width, self.unit)
+    }
+    fn hit(&self, monitor: Area, p: Point) -> Option<usize> {
+        if self.tools.is_empty() {
+            return None;
+        }
+        let a = self.area(monitor);
+        if !a.contains(p) {
+            return None;
+        }
+        let step = a.2 / (self.tools.len() as i32 * 2 + 3);
+        Some(((p.0 - a.0) / (2 * step.max(1))) as usize)
+    }
+    unsafe fn paint(&self, h: HWND, dc: HDC, bounds: Area, monitor: Area, p: Point) {
+        if self.tools.is_empty() {
+            return;
+        }
+        let Area(x, y, width, height) = self.area(monitor);
+        let (x, y) = (x - bounds.0, y - bounds.1);
+        let mut r = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        };
+        if RectVisible(dc, &r) == 0 {
+            return;
+        }
+        panel::block(dc, r, 0x33271f, 0x625244, 16);
+        let step = width / (self.tools.len() as i32 * 2 + 3);
+        let hover = self.hit(monitor, p);
+        let font = panel::font(h, 14, 500, false);
+        let old = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        for (i, name) in std::iter::once("普通截图")
+            .chain(self.tools.iter().map(|&i| TOOLS[i].1))
+            .chain([if self.bottom { "↑" } else { "↓" }])
+            .enumerate()
+        {
+            r.left = x + 2 * i as i32 * step + 4;
+            r.right = (r.left + 2 * step - 8).min(x + width - 4);
+            r.top = y + 4;
+            r.bottom = y + height - 4;
+            if i == self.selected || hover == Some(i) {
+                let color = if i == self.selected {
+                    0xd66816
+                } else {
+                    0x544333
+                };
+                panel::block(dc, r, color, color, 12);
+            }
+            SetTextColor(
+                dc,
+                if i == self.selected {
+                    0xffffff
+                } else {
+                    0xffe9da
+                },
+            );
+            DrawTextW(
+                dc,
+                wide(name).as_ptr(),
+                -1,
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+}
 pub struct Overlay {
+    toolbar: Toolbar,
     pub h: HWND,
-    screen: Bitmap,
-    bounds: Area,
+    pub screen: Bitmap,
+    pub bounds: Area,
     windows: Vec<Area>,
     start: Option<Point>,
-    target: Option<Area>,
+    pub target: Option<Area>,
     pointer: Point,
     lens: bool,
     monitor: Area,
@@ -64,7 +160,55 @@ unsafe extern "system" fn collect(h: HWND, p: isize) -> i32 {
     1
 }
 impl Overlay {
-    pub fn lens_origin(&self) -> Point {
+    pub fn mode(&self) -> Option<usize> {
+        self.toolbar
+            .selected
+            .checked_sub(1)
+            .map(|i| self.toolbar.tools[i])
+    }
+    unsafe fn invalidate_bar(&self) {
+        if self.toolbar.tools.is_empty() {
+            return;
+        }
+        let Area(x, y, w, h) = self.toolbar.area(self.monitor);
+        let (x, y) = (x - self.bounds.0, y - self.bounds.1);
+        InvalidateRect(
+            self.h,
+            &RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            0,
+        );
+    }
+    pub unsafe fn choose(&mut self, p: Point) -> bool {
+        if self.start.is_some() {
+            return false;
+        }
+        let Some(slot) = self.toolbar.hit(self.monitor, p) else {
+            return false;
+        };
+        if slot > self.toolbar.tools.len() {
+            self.toolbar.bottom = !self.toolbar.bottom;
+        } else {
+            self.toolbar.selected = slot;
+        }
+        self.update(p, false);
+        InvalidateRect(self.h, null(), 0);
+        true
+    }
+    pub unsafe fn cycle(&mut self) -> bool {
+        if self.start.is_some() || self.toolbar.tools.is_empty() {
+            return false;
+        }
+        self.toolbar.selected = (self.toolbar.selected + 1) % (self.toolbar.tools.len() + 1);
+        self.update(self.pointer, false);
+        self.invalidate_bar();
+        true
+    }
+    fn lens_origin(&self) -> Point {
         let Area(l, t, w, h) = self.monitor;
         let (x, y) = self.pointer;
         let place = |a: i32, start: i32, length: i32, size: i32| {
@@ -132,13 +276,11 @@ impl Overlay {
         let dpi = unsafe { GetDpiForWindow(self.h) }.max(96);
         ((3 * dpi + 48) / 96) as i32
     }
-    pub fn cancel_drag(&mut self) {
+    pub unsafe fn cancel_drag(&mut self) {
         self.start = None;
+        self.invalidate_bar();
     }
-    pub fn has_target(&self) -> bool {
-        self.target.is_some()
-    }
-    pub unsafe fn begin() -> Option<Self> {
+    pub unsafe fn begin(cfg: &Settings) -> Option<Self> {
         let bounds = desktop();
         let mut windows = Vec::new();
         EnumWindows(Some(collect), &mut windows as *mut _ as isize);
@@ -147,6 +289,7 @@ impl Overlay {
         let pt = cursor();
         let target = select(pt, pt, &windows).and_then(|r| r.clip(bounds));
         Some(Self {
+            toolbar: Toolbar::new(cfg, GetDpiForWindow(h)),
             monitor: monitor_at(pt, bounds),
             pointer: pt,
             lens: true,
@@ -160,19 +303,34 @@ impl Overlay {
     }
     pub unsafe fn update(&mut self, p: Point, down: bool) {
         if self.pointer != p {
+            let moved_monitor = !self.monitor.contains(p);
+            if self.start.is_none()
+                && (moved_monitor
+                    || self.toolbar.hit(self.monitor, self.pointer)
+                        != self.toolbar.hit(self.monitor, p))
+            {
+                self.invalidate_bar();
+            }
             self.invalidate_lens();
             self.pointer = p;
-            if !self.monitor.contains(p) {
-                self.monitor = monitor_at(p, self.bounds)
+            if moved_monitor {
+                self.monitor = monitor_at(p, self.bounds);
+                self.invalidate_bar();
             }
             self.invalidate_lens();
         }
         if down {
+            self.invalidate_bar();
             SetCapture(self.h);
             self.start = Some(p)
         }
-        let next =
-            select(self.start.unwrap_or(p), p, &self.windows).and_then(|r| r.clip(self.bounds));
+        let next = if self.mode() == Some(PICK)
+            || (self.start.is_none() && self.toolbar.hit(self.monitor, p).is_some())
+        {
+            None
+        } else {
+            select(self.start.unwrap_or(p), p, &self.windows).and_then(|r| r.clip(self.bounds))
+        };
         if self.target != next {
             let margin = self.thickness() + 6;
             for Area(x, y, w, h) in [self.target, next].into_iter().flatten() {
@@ -191,13 +349,7 @@ impl Overlay {
             self.target = next;
         }
     }
-    pub unsafe fn finish(&self, top: bool) -> Option<Pin> {
-        let Area(x, y, w, h) = self.target?;
-        let b = self
-            .screen
-            .part(Area(x - self.bounds.0, y - self.bounds.1, w, h))?;
-        Pin::new(b, x, y, top)
-    }
+
     pub unsafe fn paint(&self, dc: HDC) {
         let Area(l, t, w, h) = self.bounds;
         self.screen.draw(dc, Area(0, 0, w, h));
@@ -239,7 +391,13 @@ impl Overlay {
             let label_x = x.min((self.bounds.2 - 135).max(0));
             label(dc, label_x, label_y, &format!("  {w} × {h} px  "));
         }
-        if self.lens {
+        if self.start.is_none() {
+            self.toolbar
+                .paint(self.h, dc, self.bounds, self.monitor, self.pointer);
+        }
+        if self.lens
+            && (self.start.is_some() || self.toolbar.hit(self.monitor, self.pointer).is_none())
+        {
             self.paint_lens(dc);
         }
         RestoreDC(dc, state);
@@ -249,13 +407,13 @@ impl Overlay {
 pub struct Pin {
     pub h: HWND,
     pub bmp: Bitmap,
-    pub zoom: i32,
+    zoom: i32,
     compact: Option<Point>,
-    pub drag: Option<Point>,
+    drag: Option<Point>,
 }
 impl Pin {
-    pub unsafe fn new(bmp: Bitmap, x: i32, y: i32, top: bool) -> Option<Self> {
-        let h = popup(Area(x, y, bmp.w, bmp.h), top, 0)?;
+    pub unsafe fn new(bmp: Bitmap, x: i32, y: i32) -> Option<Self> {
+        let h = popup(Area(x, y, bmp.w, bmp.h), false, 0)?;
         Some(Self {
             h,
             bmp,
@@ -267,7 +425,18 @@ impl Pin {
     fn scaled(&self) -> Point {
         Area(0, 0, self.bmp.w, self.bmp.h).scaled(self.zoom)
     }
-    pub unsafe fn resize(&self) {
+    pub unsafe fn set_topmost(&self, top: bool) {
+        SetWindowPos(
+            self.h,
+            if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+        );
+    }
+    unsafe fn resize(&self) {
         let (w, h) = if self.compact.is_some() {
             (50, 50)
         } else {
@@ -299,30 +468,9 @@ impl Pin {
         }
     }
     pub unsafe fn input(&mut self, msg: u32, w: usize, p: Point) {
-        let Area(x, y, _, _) = rect(self.h);
         match msg {
-            WM_LBUTTONDOWN => {
-                SetCapture(self.h);
-                self.drag = Some((p.0 - x, p.1 - y));
-            }
-            WM_MOUSEMOVE if w & 1 != 0 => {
-                if let Some((a, b)) = self.drag {
-                    SetWindowPos(
-                        self.h,
-                        null_mut(),
-                        p.0 - a,
-                        p.1 - b,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER,
-                    );
-                }
-            }
-            WM_LBUTTONUP => {
-                self.drag = None;
-                ReleaseCapture();
-            }
             WM_LBUTTONDBLCLK => {
+                let Area(x, y, _, _) = rect(self.h);
                 let (dx, dy) = if let Some((a, b)) = self.compact.take() {
                     (25 - a, 25 - b)
                 } else {
@@ -347,7 +495,7 @@ impl Pin {
                     (self.zoom + delta.signum() * (delta.abs() / 120).max(1) * 10).clamp(10, 500);
                 self.resize();
             }
-            _ => (),
+            _ => drag_window(self.h, &mut self.drag, msg, w, p),
         }
     }
     pub unsafe fn action(&mut self, cmd: u32) -> bool {
@@ -391,9 +539,14 @@ impl Drop for Pin {
         }
     }
 }
+
 impl Drop for Overlay {
     fn drop(&mut self) {
         unsafe {
+            KillTimer(self.h, 6);
+            if GetCapture() == self.h {
+                ReleaseCapture();
+            }
             DestroyWindow(self.h);
         }
     }
