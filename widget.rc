@@ -3,8 +3,8 @@
 1 RT_MANIFEST "widget.manifest"
 1 ICON "assets/DeskBox.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,1,0
-PRODUCTVERSION 0,1,1,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,8 +14,8 @@ BEGIN
   BEGIN
    VALUE "ProductName", "DeskBox · 桌面百宝箱"
    VALUE "FileDescription", "DeskBox · 桌面百宝箱"
-   VALUE "ProductVersion", "0.1.1"
-   VALUE "FileVersion", "0.1.1"
+   VALUE "ProductVersion", "0.2.0"
+   VALUE "FileVersion", "0.2.0"
   END
  END
  BLOCK "VarFileInfo"
