@@ -195,7 +195,7 @@ pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin], paused: bool
             item(m, 48, "提取文字\tCtrl+O", false)
         }
         if cfg.tool(EDIT) {
-            item(m, 49, "标注…\tCtrl+E", false)
+            item(m, 49, "标注…\tCtrl+I", false)
         }
     } else {
         item(

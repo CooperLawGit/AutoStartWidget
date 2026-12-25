@@ -337,8 +337,11 @@ impl App {
                 let mut next = self.cfg.clone();
                 let i = id as usize - 1;
                 if id == 4 {
-                    next.0["Performance"]["Capsule"] =
-                        (self.cfg.0["Performance"]["Capsule"] != true).into();
+                    // Hidden -> monitor -> capsule -> hidden.
+                    let visible = self.cfg.enabled(3);
+                    let capsule = self.cfg.0["Performance"]["Capsule"] == true;
+                    next.0["Modules"][MODULES[3]] = (!visible || !capsule).into();
+                    next.0["Performance"]["Capsule"] = (visible && !capsule).into();
                 } else {
                     next.0["Modules"][MODULES[i]] = (!next.enabled(i)).into();
                 }
@@ -452,7 +455,11 @@ impl App {
                         self.launch(w - 40, GetForegroundWindow())
                     }
                     5 | 40..=46 => {
-                        PostMessageW(h, HOTKEY_CAPTURE, w, 0);
+                        if let Some(overlay) = &mut self.overlay {
+                            overlay.switch_mode(w.checked_sub(40));
+                        } else {
+                            PostMessageW(h, HOTKEY_CAPTURE, w, 0);
+                        }
                     }
                     10 => {
                         if !self.bin.is_empty()
@@ -561,7 +568,10 @@ impl App {
                 }
                 return;
             }
-            if m == WM_KEYDOWN && w == VK_TAB as usize && o.cycle() {
+            if m == WM_KEYDOWN && w == VK_TAB as usize {
+                if l & (1 << 30) == 0 {
+                    o.cycle();
+                }
                 return;
             }
             if m == WM_LBUTTONDOWN && o.choose(p) {
@@ -618,7 +628,7 @@ impl App {
                     VK_H => self.command(h, 36),
                     VK_J => self.command(h, 37),
                     VK_O => self.command(h, 48),
-                    VK_E => self.command(h, 49),
+                    VK_E | VK_I => self.command(h, 49),
                     _ => (),
                 }
             } else if m == WM_RBUTTONUP {

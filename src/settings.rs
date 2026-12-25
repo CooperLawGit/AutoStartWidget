@@ -94,7 +94,7 @@ const TOOLBAR_KEYS: [(&str, u16); 3] = [
     ("Shift", VK_SHIFT),
 ];
 pub const STANDALONE: [usize; 2] = [PEN, HISTORY];
-// Ctrl+Alt, in toolbar order.
+// In toolbar order, followed by clipboard history.
 const DEFAULT_KEYS: [(usize, u32); 6] = [
     (EDIT, 0x20031),
     (SCROLL, 0x20032),
@@ -112,7 +112,7 @@ const OLD_DEFAULT_KEYS: [(usize, u32); 6] = [
     (HISTORY, 0x60056),
 ];
 // Dialog control, settings section, conflict label, WM_HOTKEY / tray command.
-const HOTKEYS: [(i32, &str, &str, u32); 22] = [
+const HOTKEYS: [(i32, &str, &str, u32); 21] = [
     (11, "Screenshot", "普通截图", 5),
     (48, "Cleanup", "内存清理", 13),
     (98, "Selection", "鼠标选框", 98),
@@ -132,7 +132,6 @@ const HOTKEYS: [(i32, &str, &str, u32); 22] = [
     (186, "ToggleCapture", "切换截图工具", 1),
     (187, "ToggleSelection", "切换鼠标选框", 2),
     (188, "ToggleEyeCare", "切换护眼提醒", 3),
-    (189, "Startup", "切换开机自启", 9),
     (190, "EmptyBin", "清空贴片回收站", 10),
     (191, "Quit", "退出 DeskBox", 12),
 ];
@@ -142,8 +141,9 @@ unsafe fn enable_tools(h: HWND) {
     let capture = checked(30);
     for i in CAPTURE_TOOLS {
         EnableWindow(GetDlgItem(h, 110 + i as i32), capture as i32);
+        EnableWindow(GetDlgItem(h, 230 + i as i32), capture as i32);
     }
-    for id in [10, 12, 171] {
+    for id in [10, 171] {
         EnableWindow(GetDlgItem(h, id), capture as i32);
     }
     EnableWindow(GetDlgItem(h, 11), (capture && checked(10)) as i32);
@@ -242,30 +242,15 @@ impl Settings {
             .find(|(name, _)| self.0["Screenshot"]["ToolbarKey"] == *name)
             .unwrap_or(TOOLBAR_KEYS[0])
     }
-    pub unsafe fn shortcut_text(&self, section: &str) -> String {
+    fn control_key(&self, section: &str) -> u32 {
         let key = self.0[section]["HotKeyData"].as_u64().unwrap_or_default() as u32;
-        if key & 255 == 0 {
-            return "未设置".into();
+        (key & 255) | ((key >> 8) & 0x700)
+    }
+    pub unsafe fn shortcut_text(&self, section: &str) -> String {
+        if section == "Screenshot" && self.0[section]["HotKeyEnabled"] != true {
+            return "已关闭".into();
         }
-        let mut text = String::new();
-        for (mask, label) in [
-            (0x20000, "Ctrl + "),
-            (0x40000, "Alt + "),
-            (0x10000, "Shift + "),
-        ] {
-            if key & mask != 0 {
-                text.push_str(label);
-            }
-        }
-        let scan = MapVirtualKeyW(key & 255, MAPVK_VK_TO_VSC) << 16;
-        let mut buf = [0; 64];
-        let n = GetKeyNameTextW(
-            (scan | ((((key & 255) == VK_OEM_3 as u32) as u32) << 13)) as i32,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-        );
-        text.push_str(&String::from_utf16_lossy(&buf[..n as usize]));
-        text
+        panel::shortcut(self.control_key(section)).replace(" + ", "+")
     }
     pub fn tool(&self, i: usize) -> bool {
         self.0[TOOLS[i].0]["Enabled"] == true && (self.enabled(0) || STANDALONE.contains(&i))
@@ -558,7 +543,7 @@ unsafe fn selection_mode(h: HWND) {
     }
 }
 unsafe fn appearance(h: HWND, open: bool) {
-    for id in [33, 35, 36, 37, 38, 42, 45, 46, 47, 48, 49, 50, 51] {
+    for id in [33, 35, 36, 37, 38, 42, 45, 46, 47, 48, 49, 50, 51, 184, 204] {
         ShowWindow(GetDlgItem(h, id), if open { SW_HIDE } else { SW_SHOW });
     }
     for id in (60..=76).chain(79..=93) {
@@ -764,8 +749,13 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             if id == 98 && mode != 2 {
                 continue;
             }
-            let key = v[section]["HotKeyData"].as_u64().unwrap_or_default() as usize;
-            SendDlgItemMessageW(h, id, HKM_SETHOTKEY, (key & 255) | ((key >> 8) & 0x700), 0);
+            SendDlgItemMessageW(
+                h,
+                id,
+                HKM_SETHOTKEY,
+                (*data).control_key(section) as usize,
+                0,
+            );
         }
         for (i, t) in [
             (13, e["WorkMinutes"].to_string()),
@@ -818,6 +808,9 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             style(h, &*data);
         }
         103..=109 if w >> 16 == 0 => show_tab(h, w as i32),
+        230..=236 if w >> 16 == 0 => {
+            SendDlgItemMessageW(h, w as i32 - 120, BM_CLICK, 0, 0);
+        }
         143..=145 if w >> 16 == 0 => update::action(h, w),
         10 | 30 | 32 | 110..=116 => enable_tools(h),
         46 | 47 | 37 => shortcut_mode(h),

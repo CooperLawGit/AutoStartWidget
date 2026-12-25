@@ -161,11 +161,6 @@ pub unsafe fn background(h: HWND, dc: HDC, dark: bool) {
             card(370, y, 234, 48);
         }
         card(124, 243, 480, 50);
-    } else if IsDlgButtonChecked(h, 103) != 0 {
-        card(124, 47, 234, 126);
-        card(124, 180, 234, 113);
-        card(370, 47, 234, 126);
-        card(370, 180, 234, 113);
     } else if GetWindowLongW(GetDlgItem(h, 76), GWL_STYLE) as u32 & WS_VISIBLE != 0 {
         card(124, 47, 480, 246);
     } else {
@@ -177,7 +172,7 @@ fn is_edit(id: i32) -> bool {
     matches!(id, 13..=16 | 61 | 63 | 74 | 133)
 }
 fn is_hotkey(id: i32) -> bool {
-    matches!(id, 11 | 48 | 98 | 120..=126 | 180..=191)
+    matches!(id, 11 | 48 | 98 | 120..=126 | 180..=188 | 190..=191)
 }
 fn is_combo(id: i32) -> bool {
     matches!(id, 68 | 71 | 94 | 131 | 171)
@@ -192,7 +187,7 @@ pub unsafe fn control_color(c: HWND, dc: HDC, dark: bool) -> isize {
         match id {
             158 => p.accent[2],
             140 | 99 => p.blue,
-            38 | 49 | 51 | 69 | 141..=142 | 150..=169 => p.muted,
+            38 | 49 | 51 | 69 | 142 | 150..=169 => p.muted,
             _ => p.text,
         },
     );
@@ -204,8 +199,7 @@ unsafe fn caption(h: HWND) -> String {
     let len = GetWindowTextW(h, buf.as_mut_ptr(), 96);
     String::from_utf16_lossy(&buf[..len as usize])
 }
-unsafe fn shortcut(h: HWND) -> String {
-    let key = SendMessageW(h, HKM_GETHOTKEY, 0, 0) as u32;
+pub unsafe fn shortcut(key: u32) -> String {
     if key & 255 == 0 {
         return "未设置".into();
     }
@@ -215,6 +209,10 @@ unsafe fn shortcut(h: HWND) -> String {
             name.push_str(label)
         }
     }
+    if key & 255 == VK_OEM_3 as u32 {
+        name.push('·');
+        return name;
+    }
     let scan = MapVirtualKeyW(key & 255, MAPVK_VK_TO_VSC) << 16;
     let mut buf = [0; 64];
     let n = GetKeyNameTextW((scan | ((key & 2048) << 13)) as i32, buf.as_mut_ptr(), 64);
@@ -222,7 +220,7 @@ unsafe fn shortcut(h: HWND) -> String {
     name
 }
 const NAV: [&str; 7] = [
-    "\u{e765}", "\u{e722}", "\u{e962}", "\u{e77f}", "\u{e7b3}", "\u{e950}", "\u{e946}",
+    "\u{e718}", "\u{e722}", "\u{e962}", "\u{e77f}", "\u{e7b3}", "\u{e950}", "\u{e713}",
 ];
 pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
     let id = GetDlgCtrlID(c);
@@ -351,18 +349,15 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                 false,
             );
         }
-        30..=32 | 34 | 110..=116 | 42 | 44 | 45 | 136..=138 | 220..=223 => {
+        30..=32 | 34 | 110..=116 | 42 | 44 | 45 | 136..=138 | 220..=221 | 230..=236 => {
             let (glyph, index) = match id {
-                220 => ("\u{e722}", 0),
-                221 => ("\u{e8b9}", 3),
-                222 => ("\u{e77f}", 1),
-                223 => ("\u{e950}", 2),
+                220 => ("\u{e718}", 0),
                 30 => ("\u{e722}", 0),
-                115 => ("\u{e8cb}", 1),
-                116 => ("\u{e8b9}", 3),
-                111 => ("\u{e70f}", 2),
-                113 => ("\u{e8a5}", 0),
-                110 => ("\u{e790}", 4),
+                235 => ("\u{e8cb}", 1),
+                221 | 236 => ("\u{e8b9}", 3),
+                231 => ("\u{e70f}", 2),
+                233 => ("\u{e8a5}", 0),
+                230 => ("\u{e790}", 4),
                 31 => ("\u{e962}", 0),
                 112 => ("\u{ed63}", 2),
                 114 => ("\u{e77f}", 3),
@@ -376,7 +371,7 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                 _ => ("", 0),
             };
             let switch = matches!(id,30..=32|34|110..=116);
-            let x = r.right - px(42);
+            let x = (r.right - px(42)).max(0);
             if switch {
                 let on = active && checked();
                 let color = if on { 0xe57a1c } else { p.off };
@@ -406,19 +401,27 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                     px(16),
                 );
             }
-            if id != 34 {
-                icon(glyph, 0, p.accent[index])
+            // Capture modes have separate labels, leaving the hotkey field clickable.
+            if !matches!(id, 110 | 111 | 113 | 115 | 116) {
+                if id != 34 {
+                    icon(glyph, 0, p.accent[index])
+                }
+                let source = if id >= 230 {
+                    GetDlgItem(h, id - 120)
+                } else {
+                    c
+                };
+                text(
+                    &caption(source),
+                    if id == 34 { 0 } else { px(32) },
+                    if switch { x - px(5) } else { r.right },
+                    if id == 137 { 19 } else { 16 },
+                    600,
+                    if active { p.text } else { p.muted },
+                    DT_LEFT,
+                    false,
+                );
             }
-            text(
-                &label(),
-                if id == 34 { 0 } else { px(32) },
-                if switch { x - px(5) } else { r.right },
-                if id == 137 { 19 } else { 16 },
-                600,
-                if active { p.text } else { p.muted },
-                DT_LEFT,
-                false,
-            );
         }
         _ if is_edit(id) || is_combo(id) => {
             let right = r.right - px(if is_combo(id) { 26 } else { 8 });
@@ -448,7 +451,7 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
         }
         _ if is_hotkey(id) => {
             block(dc, r, p.field, p.line, px(11));
-            let s = shortcut(c);
+            let s = shortcut(SendMessageW(c, HKM_GETHOTKEY, 0, 0) as u32);
             text(
                 &s,
                 px(8),
@@ -521,7 +524,7 @@ pub unsafe fn decorate(c: HWND) {
         );
     } else if is_combo(id) {
         SendMessageW(c, CB_SETITEMHEIGHT, usize::MAX, scale(c, 29) as isize);
-    } else if !matches!(id, 1 | 2 | 18 | 30..=37 | 42 | 44..=47 | 50 | 76 | 79..=93 | 103..=116 | 136..=138 | 143..=145 | 220..=223)
+    } else if !matches!(id, 1 | 2 | 18 | 30..=37 | 42 | 44..=47 | 50 | 76 | 79..=93 | 103..=116 | 136..=138 | 143..=145 | 220..=221 | 230..=236)
     {
         return;
     }

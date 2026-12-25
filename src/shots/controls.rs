@@ -393,9 +393,10 @@ impl Overlay {
         let Area(l, t, w, h) = self.monitor;
         let row = self.toolbar.unit * 2 / 3;
         let width = row * 11;
-        let rows = 8 + i32::from(self.toolbar.tools.contains(&EDIT));
-        let height = row * rows + 16;
-        if w < width + 32 || h < height + 2 * self.toolbar.unit + 64 {
+        let modes = !self.toolbar.tools.is_empty();
+        let edit = self.toolbar.tools.contains(&EDIT);
+        let height = row * (7 + i32::from(modes) + i32::from(edit)) + 16;
+        if w < width + 32 || h < height + 2 * self.toolbar.height() + 64 {
             return;
         }
         let x = l + 16 - self.bounds.0;
@@ -404,7 +405,7 @@ impl Overlay {
             - 16
             - self.bounds.1
             - if self.toolbar.bottom {
-                self.toolbar.unit + 8
+                self.toolbar.height() + 8
             } else {
                 0
             };
@@ -423,15 +424,14 @@ impl Overlay {
             ("W A S D", "移动鼠标指针"),
             ("↑ ↓ ← →", "移动选择区域"),
             ("Alt", "显示 / 隐藏放大镜"),
-            (self.toolbar.key.0, "按住松手，显示工具栏"),
+            (self.toolbar.key.0, "按住再松手，打开工具栏"),
             ("Ctrl + C", "复制"),
             ("Ctrl + S", "保存"),
             ("Ctrl + T", "贴到屏幕"),
-            ("Shift + 拖动", "正方形 / 圆 / 直线"),
-            ("Tab", "按住 Tab 切换截图模式"),
         ]
-        .iter()
-        .take(rows as usize)
+        .into_iter()
+        .chain(edit.then_some(("Shift + 拖动", "正方形 / 圆 / 直线")))
+        .chain(modes.then_some(("Tab", "按下 Tab 切换截图模式")))
         .enumerate()
         {
             let y = y + 8 + i as i32 * row;

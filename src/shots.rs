@@ -51,7 +51,7 @@ struct Toolbar {
     icon_font: std::cell::OnceCell<HFONT>,
     help_font: std::cell::OnceCell<HFONT>,
     key: (&'static str, u16),
-    shortcuts: Vec<String>,
+    shortcuts: Vec<Vec<u16>>,
     tools: Vec<usize>,
     selected: usize,
     bottom: bool,
@@ -76,34 +76,46 @@ impl Drop for Toolbar {
 impl Toolbar {
     unsafe fn new(cfg: &Settings, dpi: u32, mode: Option<usize>) -> Self {
         let tools: Vec<_> = CAPTURE_TOOLS.into_iter().filter(|&i| cfg.tool(i)).collect();
-        let selected = tools
-            .iter()
-            .position(|&i| Some(i) == mode)
-            .map_or(0, |i| i + 1);
-        Self {
+        let mut bar = Self {
             label_font: Default::default(),
             key_font: Default::default(),
             icon_font: Default::default(),
             help_font: Default::default(),
             key: cfg.toolbar_key(),
-            shortcuts: std::iter::once(cfg.shortcut_text("Screenshot"))
-                .chain(tools.iter().map(|&i| cfg.shortcut_text(TOOLS[i].0)))
+            shortcuts: std::iter::once("Screenshot")
+                .chain(tools.iter().map(|&i| TOOLS[i].0))
+                .map(|name| wide(&cfg.shortcut_text(name)))
                 .collect(),
             tools,
-            selected,
+            selected: 0,
             bottom: false,
             unit: (dpi.max(96) as i32 * 42 + 48) / 96,
+        };
+        bar.selected = bar.slot(mode).unwrap_or(0);
+        bar
+    }
+    fn slot(&self, mode: Option<usize>) -> Option<usize> {
+        match mode {
+            None => Some(0),
+            Some(i) => self
+                .tools
+                .iter()
+                .position(|&v| v == i)
+                .map(|index| index + 1),
         }
+    }
+    fn height(&self) -> i32 {
+        self.unit * 4 / 3
     }
     fn area(&self, Area(x, y, w, h): Area) -> Area {
         let slots = self.tools.len() as i32 * 2 + 3;
-        let width = slots * self.unit.min(w / slots);
+        let width = slots * (self.unit * 5 / 4).min(w / slots);
         let top = if self.bottom {
-            y + h - self.unit - 16
+            y + h - self.height() - 16
         } else {
             y + 16
         };
-        Area(x + (w - width) / 2, top, width, self.unit)
+        Area(x + (w - width) / 2, top, width, self.height())
     }
     fn hit(&self, monitor: Area, p: Point) -> Option<usize> {
         if self.tools.is_empty() {
@@ -164,27 +176,26 @@ impl Toolbar {
                     0xffe9da
                 },
             );
-            DrawTextW(
-                dc,
-                wide(name).as_ptr(),
-                -1,
-                &mut r,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            let key = self.shortcuts.get(i).map(String::as_str).unwrap_or("");
+            let key = self.shortcuts.get(i);
             let mut key_rect = r;
-            key_rect.top = y + height + 1;
-            key_rect.bottom = key_rect.top + 15;
-            SetTextColor(dc, 0xe7c6b8);
-            let key_font = *self.key_font.get_or_init(|| panel::font(h, 10, 400, false));
-            let old_key_font = SelectObject(dc, key_font);
-            DrawTextW(
+            if key.is_some() {
+                r.bottom = y + height * 8 / 15;
+                key_rect.top = r.bottom;
+            }
+            let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+            DrawTextW(dc, wide(name).as_ptr(), -1, &mut r, flags);
+            let Some(key) = key else { continue };
+            SetTextColor(
                 dc,
-                wide(key).as_ptr(),
-                -1,
-                &mut key_rect,
-                DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
+                if i == self.selected {
+                    0xffffff
+                } else {
+                    0xe7c6b8
+                },
             );
+            let key_font = *self.key_font.get_or_init(|| panel::font(h, 12, 400, false));
+            let old_key_font = SelectObject(dc, key_font);
+            DrawTextW(dc, key.as_ptr(), -1, &mut key_rect, flags);
             SelectObject(dc, old_key_font);
         }
         SelectObject(dc, old);
@@ -236,6 +247,20 @@ impl Overlay {
             0,
         );
     }
+    unsafe fn select_slot(&mut self, slot: usize, p: Point) {
+        if self.start.is_some() || self.locked() {
+            return;
+        }
+        self.toolbar.selected = slot;
+        self.update(p, false);
+        self.invalidate_bar();
+        SetTimer(self.h, 6, 30_000, None);
+    }
+    pub unsafe fn switch_mode(&mut self, mode: Option<usize>) {
+        if let Some(slot) = self.toolbar.slot(mode) {
+            self.select_slot(slot, self.pointer);
+        }
+    }
     pub unsafe fn choose(&mut self, p: Point) -> bool {
         if self.start.is_some() {
             return false;
@@ -245,21 +270,20 @@ impl Overlay {
         };
         if slot > self.toolbar.tools.len() {
             self.toolbar.bottom = !self.toolbar.bottom;
+            self.update(p, false);
+            InvalidateRect(self.h, null(), 0);
         } else {
-            self.toolbar.selected = slot;
+            self.select_slot(slot, p);
         }
-        self.update(p, false);
-        InvalidateRect(self.h, null(), 0);
         true
     }
-    pub unsafe fn cycle(&mut self) -> bool {
-        if self.start.is_some() || self.toolbar.tools.is_empty() {
-            return false;
+    pub unsafe fn cycle(&mut self) {
+        if !self.toolbar.tools.is_empty() {
+            self.select_slot(
+                (self.toolbar.selected + 1) % (self.toolbar.tools.len() + 1),
+                self.pointer,
+            );
         }
-        self.toolbar.selected = (self.toolbar.selected + 1) % (self.toolbar.tools.len() + 1);
-        self.update(self.pointer, false);
-        self.invalidate_bar();
-        true
     }
     fn lens_origin(&self) -> Point {
         let Area(l, t, w, h) = self.monitor;
