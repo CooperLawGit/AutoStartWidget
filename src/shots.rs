@@ -1,4 +1,6 @@
 use super::*;
+mod controls;
+pub use controls::Action;
 
 const BLUE: u32 = 0xff9020;
 const PANEL: u32 = 0x292423;
@@ -44,15 +46,34 @@ unsafe fn markers(dc: HDC, Area(x, y, w, h): Area) {
 }
 
 struct Toolbar {
+    label_font: std::cell::OnceCell<HFONT>,
+    icon_font: std::cell::OnceCell<HFONT>,
+    help_font: std::cell::OnceCell<HFONT>,
+    key: (&'static str, u16),
     tools: Vec<usize>,
     selected: usize,
     bottom: bool,
     unit: i32,
 }
+impl Drop for Toolbar {
+    fn drop(&mut self) {
+        for font in [&self.label_font, &self.icon_font, &self.help_font] {
+            if let Some(&f) = font.get() {
+                unsafe {
+                    DeleteObject(f);
+                }
+            }
+        }
+    }
+}
 impl Toolbar {
     fn new(cfg: &Settings, dpi: u32) -> Self {
         let tools = CAPTURE_TOOLS.into_iter().filter(|&i| cfg.tool(i)).collect();
         Self {
+            label_font: Default::default(),
+            icon_font: Default::default(),
+            help_font: Default::default(),
+            key: cfg.toolbar_key(),
             tools,
             selected: 0,
             bottom: false,
@@ -98,7 +119,9 @@ impl Toolbar {
         panel::block(dc, r, 0x33271f, 0x625244, 16);
         let step = width / (self.tools.len() as i32 * 2 + 3);
         let hover = self.hit(monitor, p);
-        let font = panel::font(h, 14, 500, false);
+        let font = *self
+            .help_font
+            .get_or_init(|| panel::font(h, 14, 500, false));
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
         for (i, name) in std::iter::once("普通截图")
@@ -135,10 +158,10 @@ impl Toolbar {
             );
         }
         SelectObject(dc, old);
-        DeleteObject(font);
     }
 }
 pub struct Overlay {
+    editor: Option<draw::Canvas>,
     toolbar: Toolbar,
     pub h: HWND,
     pub screen: Bitmap,
@@ -240,6 +263,9 @@ impl Overlay {
         }
     }
     pub unsafe fn toggle_lens(&mut self) {
+        if !self.lens && self.editor.as_ref().is_some_and(draw::Canvas::masked) {
+            return;
+        }
         self.invalidate_lens();
         self.lens = !self.lens;
         self.invalidate_lens();
@@ -278,7 +304,7 @@ impl Overlay {
     }
     pub unsafe fn cancel_drag(&mut self) {
         self.start = None;
-        self.invalidate_bar();
+        InvalidateRect(self.h, null(), 0);
     }
     pub unsafe fn begin(cfg: &Settings) -> Option<Self> {
         let bounds = desktop();
@@ -289,6 +315,7 @@ impl Overlay {
         let pt = cursor();
         let target = select(pt, pt, &windows).and_then(|r| r.clip(bounds));
         Some(Self {
+            editor: None,
             toolbar: Toolbar::new(cfg, GetDpiForWindow(h)),
             monitor: monitor_at(pt, bounds),
             pointer: pt,
@@ -316,11 +343,12 @@ impl Overlay {
             if moved_monitor {
                 self.monitor = monitor_at(p, self.bounds);
                 self.invalidate_bar();
+                InvalidateRect(self.h, null(), 0);
             }
             self.invalidate_lens();
         }
         if down {
-            self.invalidate_bar();
+            InvalidateRect(self.h, null(), 0);
             SetCapture(self.h);
             self.start = Some(p)
         }
@@ -332,21 +360,26 @@ impl Overlay {
             select(self.start.unwrap_or(p), p, &self.windows).and_then(|r| r.clip(self.bounds))
         };
         if self.target != next {
-            let margin = self.thickness() + 6;
-            for Area(x, y, w, h) in [self.target, next].into_iter().flatten() {
-                let x = x - self.bounds.0;
-                let y = y - self.bounds.1;
-                let r = RECT {
-                    left: (x - margin).min(self.bounds.2 - 135),
-                    top: y - 24 - margin,
-                    right: x + w.max(180) + margin,
-                    bottom: y + h.max(24) + margin,
-                };
-                if !self.h.is_null() {
-                    InvalidateRect(self.h, &r, 0);
-                }
+            for a in [self.target, next].into_iter().flatten() {
+                self.invalidate_target(a);
             }
             self.target = next;
+        }
+    }
+    fn target_rect(&self, Area(x, y, w, h): Area) -> RECT {
+        let margin = self.thickness() + 6;
+        let left = x - self.bounds.0;
+        let top = y - self.bounds.1;
+        RECT {
+            left: (left - margin).min(self.bounds.2 - 135),
+            top: top - margin - 24,
+            right: left + w.max(180) + margin,
+            bottom: top + h + margin + 26,
+        }
+    }
+    unsafe fn invalidate_target(&self, a: Area) {
+        if !self.h.is_null() {
+            InvalidateRect(self.h, &self.target_rect(a), 0);
         }
     }
 
@@ -354,9 +387,15 @@ impl Overlay {
         let Area(l, t, w, h) = self.bounds;
         self.screen.draw(dc, Area(0, 0, w, h));
         let state = SaveDC(dc);
-        let font = CreateFontW(-14, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
+        let font = *self
+            .toolbar
+            .label_font
+            .get_or_init(|| CreateFontW(-14, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI")));
         SelectObject(dc, font);
-        if let Some(Area(x, y, w, h)) = self.target {
+        if let Some(Area(x, y, w, h)) = self
+            .target
+            .filter(|a| RectVisible(dc, &self.target_rect(*a)) != 0)
+        {
             let x = x - l;
             let y = y - t;
             let margin = self.thickness() + 1;
@@ -391,17 +430,21 @@ impl Overlay {
             let label_x = x.min((self.bounds.2 - 135).max(0));
             label(dc, label_x, label_y, &format!("  {w} × {h} px  "));
         }
-        if self.start.is_none() {
+        if self.editor.is_some() {
+            self.paint_editor(dc);
+        } else if self.start.is_none() {
             self.toolbar
                 .paint(self.h, dc, self.bounds, self.monitor, self.pointer);
+            self.paint_help(dc);
         }
         if self.lens
-            && (self.start.is_some() || self.toolbar.hit(self.monitor, self.pointer).is_none())
+            && (self.locked()
+                || self.start.is_some()
+                || self.toolbar.hit(self.monitor, self.pointer).is_none())
         {
             self.paint_lens(dc);
         }
         RestoreDC(dc, state);
-        DeleteObject(font);
     }
 }
 pub struct Pin {

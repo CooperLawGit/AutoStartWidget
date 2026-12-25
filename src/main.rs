@@ -215,7 +215,58 @@ impl App {
             }
         }
     }
+    unsafe fn capture_action(&mut self, action: Action) {
+        let Some(o) = self.overlay.as_mut() else {
+            return;
+        };
+        match action {
+            Action::Cancel => {
+                self.overlay = None;
+                return;
+            }
+            Action::Tool(id) => return o.tool(id),
+            _ => (),
+        }
+        let Some(a) = o.target else { return };
+        if action == Action::Ocr && self.ocr.is_some() {
+            return warn("正在识别上一张图片。");
+        }
+        let path = if action == Action::Save {
+            let Some(path) = file(o.h, true) else { return };
+            Some(path)
+        } else {
+            None
+        };
+        let Some(b) = o.output() else {
+            return warn("无法裁剪图片，已保留选区。");
+        };
+        match action {
+            Action::Copy if !b.copy(self.owner) => return warn("复制失败，已保留选区。"),
+            Action::Save if path.is_some_and(|p| !b.save(&p)) => {
+                return warn("保存失败，已保留选区。")
+            }
+            Action::Pin => {
+                let Some(pin) = Pin::new(b, a.0, a.1) else {
+                    return warn("创建贴片失败，已保留选区。");
+                };
+                self.overlay = None;
+                return self.show_pin(Some(pin));
+            }
+            Action::Ocr => {
+                ocr::start(self.owner, &mut self.ocr, &b);
+                if self.ocr.is_none() {
+                    return;
+                }
+            }
+            _ => (),
+        }
+        self.overlay = None;
+    }
     unsafe fn complete(&mut self, a: Area) {
+        if let Some(o) = self.overlay.as_mut().filter(|o| o.wants_editor()) {
+            o.lock();
+            return;
+        }
         let Some(o) = self.overlay.take() else { return };
         let mode = o.mode();
         if mode == Some(LIVE) {
@@ -227,15 +278,12 @@ impl App {
             }
             return;
         }
-        let b = o
-            .screen
-            .part(Area(a.0 - o.bounds.0, a.1 - o.bounds.1, a.2, a.3));
+        let b = o.output();
         drop(o);
         let Some(b) = b else {
             return warn("裁剪截图失败");
         };
         match mode {
-            Some(EDIT) => self.annotate(b, a),
             Some(OCR) => ocr::start(self.owner, &mut self.ocr, &b),
             Some(SCROLL) => {
                 self.scroll = scroll::Scroll::new(a, &b, self.owner);
@@ -276,7 +324,8 @@ impl App {
             1..=3 => {
                 if id == 1
                     && self.cfg.enabled(0)
-                    && (self.scroll.is_some()
+                    && (self.overlay.is_some()
+                        || self.scroll.is_some()
                         || self.canvas.as_ref().is_some_and(|c| c.base.is_some()))
                 {
                     return warn("请先完成或取消当前长截图或标注。");
@@ -335,7 +384,10 @@ impl App {
             }
             10 => self.bin.clear(),
             12 => {
-                if (self.canvas.is_none() && self.scroll.is_none() && self.pins.is_empty())
+                if (self.overlay.is_none()
+                    && self.canvas.is_none()
+                    && self.scroll.is_none()
+                    && self.pins.is_empty())
                     || MessageBoxW(
                         h,
                         w!("退出后未保存的贴片、绘制和长截图将丢失。确定退出？"),
@@ -446,6 +498,36 @@ impl App {
             return;
         }
         if let Some(o) = self.overlay.as_mut().filter(|a| a.h == h) {
+            if close
+                || m == WM_RBUTTONUP
+                || (matches!(m, WM_KEYUP | WM_SYSKEYUP) && w == VK_ESCAPE as usize)
+                || (m == WM_TIMER && w == 6 && !o.locked())
+            {
+                self.overlay = None;
+                return;
+            }
+            if matches!(m, WM_SYSKEYDOWN | WM_KEYDOWN)
+                && w == VK_MENU as usize
+                && l & (1 << 30) == 0
+            {
+                o.toggle_lens();
+                return;
+            }
+            if m == WM_KEYDOWN && w != VK_TAB as usize {
+                if let Some(action) = o.shortcut(w as u16) {
+                    if o.target.is_some() && !o.locked() && GetCapture() != h {
+                        o.lock();
+                    }
+                    self.capture_action(action);
+                }
+                return;
+            }
+            if o.locked() {
+                if let Some(action) = o.edit(m, w, p) {
+                    self.capture_action(action);
+                }
+                return;
+            }
             if m == WM_KEYDOWN && w == VK_TAB as usize && o.cycle() {
                 return;
             }
@@ -465,18 +547,7 @@ impl App {
                 }
                 return;
             }
-            if matches!(m, WM_SYSKEYDOWN | WM_KEYDOWN)
-                && w == VK_MENU as usize
-                && l & (1 << 30) == 0
-            {
-                o.toggle_lens();
-                return;
-            }
-            if close
-                || matches!(m, WM_RBUTTONUP | WM_CANCELMODE | WM_CAPTURECHANGED)
-                || (matches!(m, WM_KEYUP | WM_SYSKEYUP) && w == VK_ESCAPE as usize)
-                || (m == WM_TIMER && w == 6)
-            {
+            if matches!(m, WM_CANCELMODE | WM_CAPTURECHANGED) {
                 self.overlay = None;
                 return;
             }
@@ -655,6 +726,7 @@ unsafe fn run() {
                     s.canvas
                         .as_ref()
                         .map(|c| c.h)
+                        .or_else(|| s.overlay.as_ref().map(|o| o.h))
                         .or_else(|| s.scroll.as_ref().map(|v| v.h))
                 })
             }) {

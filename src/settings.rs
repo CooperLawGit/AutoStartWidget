@@ -50,7 +50,7 @@ impl Default for Settings {
         "Performance":{"Capsule":false,"LabelColor":"color","ValueColor":"single","LabelRgb":"#46CFF4","ValueRgb":"#FFFFFF","Format":"compact","FontSize":11,"FontBold":true,"Font":"Microsoft YaHei UI","Opacity":100,"Offset":0,"Left":false},
         "Modules":{"ScreenshotEnabled":true,"MouseSelectionEnabled":true,"EyeCareEnabled":true,"MemoryCleanupEnabled":false},
         "Selection":{"HotKeyData":131078},
-        "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131121,"TopMost":true,"SaveDirectory":null},
+        "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131121,"TopMost":true,"SaveDirectory":null,"ToolbarKey":"Space"},
         "EyeCare":{"WorkMinutes":20,"BreakSeconds":20,"ScreenScope":0,"Tips":"看看 20 英尺（约 6 米）外，放松眼睛。","BackgroundMediaPath":null}
         });
         for (key, _) in TOOLS {
@@ -83,6 +83,11 @@ pub const HISTORY: usize = 4;
 pub const SCROLL: usize = 5;
 pub const LIVE: usize = 6;
 pub const CAPTURE_TOOLS: [usize; 5] = [SCROLL, LIVE, EDIT, OCR, PICK];
+const TOOLBAR_KEYS: [(&str, u16); 3] = [
+    ("Space", VK_SPACE),
+    ("Ctrl", VK_CONTROL),
+    ("Shift", VK_SHIFT),
+];
 pub const STANDALONE: [usize; 2] = [PEN, HISTORY];
 // Order matches the global WM_HOTKEY IDs, starting at 1.
 const HOTKEYS: [(i32, &str); 5] = [
@@ -99,7 +104,7 @@ unsafe fn enable_tools(h: HWND) {
     for i in CAPTURE_TOOLS {
         EnableWindow(GetDlgItem(h, 110 + i as i32), capture as i32);
     }
-    for id in [10, 12] {
+    for id in [10, 12, 171] {
         EnableWindow(GetDlgItem(h, id), capture as i32);
     }
     EnableWindow(GetDlgItem(h, 11), (capture && checked(10)) as i32);
@@ -112,6 +117,12 @@ unsafe fn enable_tools(h: HWND) {
     }
 }
 unsafe fn load_tool_controls(h: HWND, c: &Settings) {
+    for (i, (name, vk)) in TOOLBAR_KEYS.iter().enumerate() {
+        SendDlgItemMessageW(h, 171, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+        if *vk == c.toolbar_key().1 {
+            SendDlgItemMessageW(h, 171, CB_SETCURSEL, i, 0);
+        }
+    }
     for (i, (key, _)) in TOOLS.iter().enumerate() {
         CheckDlgButton(h, 110 + i as i32, (c.0[key]["Enabled"] == true) as u32);
     }
@@ -145,6 +156,12 @@ unsafe fn save_tool_controls(h: HWND, c: &mut Settings) -> bool {
         c.0[key]["Enabled"] = json!(IsDlgButtonChecked(h, 110 + i as i32) != 0);
     }
     c.0["Picker"]["Format"] = json!(SendDlgItemMessageW(h, 131, CB_GETCURSEL, 0, 0));
+    let Some(&(name, _)) =
+        TOOLBAR_KEYS.get(SendDlgItemMessageW(h, 171, CB_GETCURSEL, 0, 0) as usize)
+    else {
+        return false;
+    };
+    c.0["Screenshot"]["ToolbarKey"] = json!(name);
     c.0["History"]["Limit"] = json!(n);
     for (id, key) in [(134, "Text"), (135, "Image")] {
         c.0["History"][key] = json!(IsDlgButtonChecked(h, id) != 0);
@@ -174,6 +191,12 @@ impl Settings {
         self.0["Selection"]["HotKeyData"]
             .as_u64()
             .unwrap_or_default() as u32
+    }
+    pub fn toolbar_key(&self) -> (&'static str, u16) {
+        TOOLBAR_KEYS
+            .into_iter()
+            .find(|(name, _)| self.0["Screenshot"]["ToolbarKey"] == *name)
+            .unwrap_or(TOOLBAR_KEYS[0])
     }
     pub fn tool(&self, i: usize) -> bool {
         self.0[TOOLS[i].0]["Enabled"] == true && (self.enabled(0) || STANDALONE.contains(&i))
@@ -512,7 +535,7 @@ unsafe fn style(h: HWND, cfg: &Settings) {
     let dark = panel::dark(cfg.theme());
     panel::title(h, dark);
     for id in [
-        10, 12, 17, 66, 95, 96, 97, 134, 135, 68, 71, 94, 131, 13, 14, 15, 16, 61, 63, 74, 133,
+        10, 12, 17, 66, 95, 96, 97, 134, 135, 68, 71, 94, 131, 171, 13, 14, 15, 16, 61, 63, 74, 133,
     ] {
         SetWindowTheme(
             GetDlgItem(h, id),

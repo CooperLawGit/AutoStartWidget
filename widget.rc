@@ -3,8 +3,8 @@
 1 RT_MANIFEST "widget.manifest"
 1 ICON "assets/DeskBox.ico"
 1 VERSIONINFO
-FILEVERSION 0,2,1,0
-PRODUCTVERSION 0,2,1,0
+FILEVERSION 0,2,2,0
+PRODUCTVERSION 0,2,2,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,8 +14,8 @@ BEGIN
   BEGIN
    VALUE "ProductName", "DeskBox · 桌面百宝箱"
    VALUE "FileDescription", "DeskBox · 桌面百宝箱"
-   VALUE "ProductVersion", "0.2.1"
-   VALUE "FileVersion", "0.2.1"
+   VALUE "ProductVersion", "0.2.2"
+   VALUE "FileVersion", "0.2.2"
   END
  END
  BLOCK "VarFileInfo"
@@ -44,16 +44,18 @@ BEGIN
  DEFPUSHBUTTON "保存",IDOK,539,8,65,20
 
  AUTOCHECKBOX "普通截图",30,137,53,454,18,WS_GROUP
- LTEXT "直接框选生成贴片。要使用下方已开启的功能，先在截图工具条中点选。",150,137,74,450,14
+ LTEXT "松开鼠标即贴图。按住工具栏键再松开，可标注、复制或保存。",150,137,74,450,14
  AUTOCHECKBOX "截图快捷键",10,137,95,84,18
- CONTROL "",11,"msctls_hotkey32",WS_TABSTOP,225,95,155,18
+ CONTROL "",11,"msctls_hotkey32",WS_TABSTOP,225,95,117,18
+ LTEXT "工具栏键",170,354,98,59,14
+ COMBOBOX 171,414,95,78,84,CBS_DROPDOWNLIST | WS_TABSTOP
  AUTOCHECKBOX "贴片置顶",12,508,95,83,18
  AUTOCHECKBOX "滚动长截图",115,137,138,208,18
  LTEXT "框选后缓慢向下滚动，自动拼接。",151,137,160,208,14
  AUTOCHECKBOX "动态贴片",116,383,138,208,18
  LTEXT "实时显示窗口局部，滚轮缩放。",152,383,160,208,14
  AUTOCHECKBOX "截图标注",111,137,194,208,18
- LTEXT "右键选择画笔或箭头，按 Enter 完成。",153,137,216,208,14
+ LTEXT "从选区工具栏选画笔，按 Enter 贴图。",153,137,216,208,14
  AUTOCHECKBOX "文字识别  OCR",113,383,194,208,18
  LTEXT "提取并复制选区文字，需系统语言包。",154,383,216,208,14
  AUTOCHECKBOX "屏幕取色",110,137,250,454,18

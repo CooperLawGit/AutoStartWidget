@@ -175,7 +175,7 @@ fn is_hotkey(id: i32) -> bool {
     matches!(id, 11 | 48 | 98 | 122 | 124)
 }
 fn is_combo(id: i32) -> bool {
-    matches!(id, 68 | 71 | 94 | 131)
+    matches!(id, 68 | 71 | 94 | 131 | 171)
 }
 pub unsafe fn control_color(c: HWND, dc: HDC, dark: bool) -> isize {
     let p = palette(dark);

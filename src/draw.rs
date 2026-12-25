@@ -1,4 +1,45 @@
 use super::*;
+use std::cell::OnceCell;
+
+// RGB values for the opaque tile, independent of the underlying image.
+const TONES: [(&str, [u32; 7]); 2] = [
+    (
+        "石墨灰",
+        [
+            0x232831, 0x2d333d, 0x383f4b, 0x454d5a, 0x535c69, 0x636e7b, 0x75818e,
+        ],
+    ),
+    (
+        "珍珠白",
+        [
+            0x9eacbd, 0xafbccc, 0xbdc9d6, 0xcdd7e2, 0xdce4ec, 0xeaf0f6, 0xf7faff,
+        ],
+    ),
+];
+unsafe fn privacy_brush(colors: &[u32; 7]) -> HBRUSH {
+    const SIZE: usize = 128;
+    #[repr(C)]
+    struct Tile {
+        header: BITMAPINFOHEADER,
+        pixels: [u32; SIZE * SIZE],
+    }
+    let mut tile = Tile {
+        header: Bitmap::info(SIZE as i32, SIZE as i32).bmiHeader,
+        pixels: [0; SIZE * SIZE],
+    };
+    let mut seed = 0x2af95b31u32;
+    for y in (0..SIZE).step_by(8) {
+        for x in (0..SIZE).step_by(8) {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let wave = ((x + y / 2) / 8 % 16).abs_diff(8);
+            let color = colors[(wave + (seed >> 16) as usize % 5) / 2];
+            for row in y..y + 8 {
+                tile.pixels[row * SIZE + x..row * SIZE + x + 8].fill(color);
+            }
+        }
+    }
+    CreateDIBPatternBrushPt((&tile as *const Tile).cast(), DIB_RGB_COLORS)
+}
 struct Stroke {
     kind: u32,
     color: u32,
@@ -12,11 +53,14 @@ pub struct Canvas {
     pub base: Option<Bitmap>,
     layer: HWND,
     strokes: Vec<Stroke>,
-    kind: u32,
+    mosaic: OnceCell<HBRUSH>,
+    tone: usize,
+    pub kind: u32,
     width: i32,
     color: u32,
     fade: bool,
-    drawing: bool,
+    pub drawing: bool,
+    pub region: Option<Area>,
 }
 unsafe extern "system" fn prompt(h: HWND, m: u32, w: usize, l: isize) -> isize {
     if m == WM_INITDIALOG {
@@ -36,17 +80,10 @@ impl Canvas {
     pub unsafe fn new(base: Option<Bitmap>, area: Area) -> Option<Self> {
         let pen = base.is_none();
         let h = popup(area, true, if pen { WS_EX_LAYERED } else { 0 })?;
-        let mut s = Self {
-            h,
-            base,
-            layer: null_mut(),
-            strokes: Vec::new(),
-            kind: 1,
-            width: 3,
-            color: 0x3535ff,
-            fade: false,
-            drawing: false,
-        };
+        let mut s = Self::embedded(h, area);
+        s.base = base;
+        s.region = None;
+        s.kind = 1;
         if pen {
             SetLayeredWindowAttributes(h, 0, 1, LWA_ALPHA);
             s.layer = popup(
@@ -72,10 +109,40 @@ impl Canvas {
         }
         Some(s)
     }
+    pub fn embedded(h: HWND, area: Area) -> Self {
+        Self {
+            h,
+            base: None,
+            region: Some(area),
+            layer: null_mut(),
+            strokes: Vec::new(),
+            mosaic: OnceCell::new(),
+            tone: 0,
+            kind: 0,
+            width: 3,
+            color: 0x3535ff,
+            fade: false,
+            drawing: false,
+        }
+    }
     pub fn owns(&self, h: HWND) -> bool {
         self.h == h || self.layer == h
     }
     unsafe fn repaint(&self) {
+        if let Some(Area(x, y, w, h)) = self.region {
+            let a = rect(self.h);
+            InvalidateRect(
+                self.h,
+                &RECT {
+                    left: x - a.0,
+                    top: y - a.1,
+                    right: x - a.0 + w,
+                    bottom: y - a.1 + h,
+                },
+                0,
+            );
+            return;
+        }
         InvalidateRect(
             if self.layer.is_null() {
                 self.h
@@ -98,24 +165,58 @@ impl Canvas {
         }
         self.render(dc);
     }
-    unsafe fn render(&self, dc: HDC) {
+    pub fn masked(&self) -> bool {
+        self.kind == 6 || self.strokes.iter().any(|line| line.kind == 6)
+    }
+    pub fn swatch(&self) -> u32 {
+        if self.kind == 6 {
+            TONES[self.tone].1[3].swap_bytes() >> 8
+        } else {
+            self.color
+        }
+    }
+    pub fn color_hint(&self) -> &'static str {
+        if self.kind == 6 {
+            TONES[self.tone].0
+        } else {
+            "切换颜色"
+        }
+    }
+    unsafe fn release_brush(&mut self) {
+        if let Some(brush) = self.mosaic.take().filter(|b| !b.is_null()) {
+            DeleteObject(brush);
+        }
+    }
+    pub unsafe fn render(&self, dc: HDC) -> bool {
         let mut n = 0;
         for line in &self.strokes {
+            if line.kind == 6 {
+                let brush = *self
+                    .mosaic
+                    .get_or_init(|| privacy_brush(&TONES[self.tone].1));
+                if !line.cover(dc, brush) {
+                    return false;
+                }
+                continue;
+            }
             if line.kind == 7 {
                 n += 1
             }
             line.draw(dc, n)
         }
+        true
     }
     pub unsafe fn finish(mut self) -> Option<Pin> {
         let bmp = self.base.take()?;
-        self.render(bmp.dc);
+        if !self.render(bmp.dc) {
+            return None;
+        }
         let a = rect(self.h);
         Pin::new(bmp, a.0, a.1)
     }
     unsafe fn menu(&self) -> u32 {
         let menu = CreatePopupMenu();
-        for (i, name) in ["画笔", "矩形", "圆形", "箭头", "文字", "马赛克", "编号"]
+        for (i, name) in ["画笔", "矩形", "圆形", "箭头", "文字", "隐私马赛克", "编号"]
             .iter()
             .enumerate()
         {
@@ -126,7 +227,14 @@ impl Canvas {
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         for (id, s) in [
-            (8, "切换颜色"),
+            (
+                8,
+                if self.kind == 6 {
+                    "切换马赛克配色"
+                } else {
+                    "切换颜色"
+                },
+            ),
             (9, "切换粗细"),
             (10, "撤销  Ctrl+Z"),
             (11, "清空"),
@@ -152,7 +260,7 @@ impl Canvas {
         id as u32
     }
     pub unsafe fn input(&mut self, m: u32, w: usize, p: Point) -> bool {
-        let a = rect(self.h);
+        let a = self.region.unwrap_or_else(|| rect(self.h));
         let p = (p.0 - a.0, p.1 - a.1);
         let cmd = match m {
             WM_RBUTTONUP => self.menu(),
@@ -193,11 +301,32 @@ impl Canvas {
             }
             WM_MOUSEMOVE | WM_LBUTTONUP if self.drawing => {
                 if let Some(s) = self.strokes.last_mut() {
+                    let mut p = p;
+                    if GetKeyState(VK_SHIFT as i32) < 0 {
+                        p = constrain(s.kind, s.points[0], p);
+                    }
+                    if m == WM_MOUSEMOVE && s.points.last() == Some(&p) {
+                        return false;
+                    }
+                    let last = *s.points.last().unwrap();
                     if s.kind != 1 {
                         s.points.truncate(1)
                     }
                     s.points.push(p);
                     s.at = Instant::now();
+                    if s.kind == 1 && self.region.is_some() && m == WM_MOUSEMOVE {
+                        let bounds = rect(self.h);
+                        let (x, y) = (a.0 - bounds.0, a.1 - bounds.1);
+                        let pad = s.width + 1;
+                        let r = RECT {
+                            left: x + last.0.min(p.0) - pad,
+                            top: y + last.1.min(p.1) - pad,
+                            right: x + last.0.max(p.0) + pad,
+                            bottom: y + last.1.max(p.1) + pad,
+                        };
+                        InvalidateRect(self.h, &r, 0);
+                        return false;
+                    }
                 }
                 if m == WM_LBUTTONUP {
                     self.drawing = false;
@@ -218,8 +347,17 @@ impl Canvas {
             }
             _ => return false,
         };
+        self.command(cmd)
+    }
+    pub unsafe fn command(&mut self, cmd: u32) -> bool {
         match cmd {
-            1..=7 => self.kind = cmd,
+            1..=7 | 14 => self.kind = cmd,
+            8 if self.kind == 6 => {
+                self.tone = (self.tone + 1) % TONES.len();
+                self.release_brush();
+                self.repaint();
+                return false;
+            }
             8 => {
                 self.color = match self.color {
                     0x3535ff => 0x41cd29,
@@ -255,7 +393,9 @@ impl Canvas {
             let alpha = (3000u128.saturating_sub(age) * 255 / 700).min(255) as u8;
             SetLayeredWindowAttributes(self.layer, 0, alpha, LWA_COLORKEY | LWA_ALPHA);
         }
-        self.repaint();
+        if self.region.is_none() || !matches!(cmd, 1..=9 | 14) {
+            self.repaint();
+        }
         false
     }
 }
@@ -263,14 +403,48 @@ impl Canvas {
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
+            self.release_brush();
             if !self.layer.is_null() {
                 DestroyWindow(self.layer);
             }
-            DestroyWindow(self.h);
+            if self.region.is_none() {
+                DestroyWindow(self.h);
+            }
         }
     }
 }
+fn constrain(kind: u32, (x, y): Point, (u, v): Point) -> Point {
+    let (dx, dy) = (u - x, v - y);
+    let size = dx.abs().max(dy.abs());
+    match kind {
+        2 | 3 => (
+            x + if dx < 0 { -size } else { size },
+            y + if dy < 0 { -size } else { size },
+        ),
+        4 | 14 if dx.abs() >= dy.abs() => (u, y),
+        4 | 14 => (x, v),
+        _ => (u, v),
+    }
+}
 impl Stroke {
+    unsafe fn cover(&self, dc: HDC, brush: HBRUSH) -> bool {
+        let (x, y) = self.points[0];
+        let (u, v) = *self.points.last().unwrap();
+        let r = RECT {
+            left: x.min(u),
+            top: y.min(v),
+            right: x.max(u) + 1,
+            bottom: y.max(v) + 1,
+        };
+        let mut origin: POINT = zeroed();
+        GetViewportOrgEx(dc, &mut origin);
+        let mut old: POINT = zeroed();
+        SetBrushOrgEx(dc, origin.x + r.left, origin.y + r.top, &mut old);
+        let ok = (!brush.is_null() && FillRect(dc, &r, brush) != 0)
+            || FillRect(dc, &r, GetStockObject(BLACK_BRUSH)) != 0;
+        SetBrushOrgEx(dc, old.x, old.y, null_mut());
+        ok
+    }
     unsafe fn draw(&self, dc: HDC, n: u32) {
         let (x, y) = self.points[0];
         let (u, v) = *self.points.last().unwrap();
@@ -294,6 +468,9 @@ impl Stroke {
             }
             3 => {
                 Ellipse(dc, l, t, r, b);
+            }
+            14 => {
+                LineTo(dc, u, v);
             }
             4 => {
                 LineTo(dc, u, v);
@@ -320,26 +497,6 @@ impl Stroke {
                     text.as_ptr(),
                     text.len() as i32 - 1,
                 );
-            }
-            6 => {
-                let mut clip = zeroed();
-                GetClipBox(dc, &mut clip);
-                let brush = GetStockObject(DC_BRUSH);
-                for j in (t.max(0)..b.min(clip.bottom)).step_by(10) {
-                    for i in (l.max(0)..r.min(clip.right)).step_by(10) {
-                        SetDCBrushColor(dc, GetPixel(dc, i, j));
-                        FillRect(
-                            dc,
-                            &RECT {
-                                left: i,
-                                top: j,
-                                right: (i + 10).min(r),
-                                bottom: (j + 10).min(b),
-                            },
-                            brush,
-                        );
-                    }
-                }
             }
             _ => (),
         }
