@@ -214,6 +214,15 @@ unsafe extern "system" fn dialog(h: HWND, m: u32, w: usize, l: isize) -> isize {
         return 1;
     }
     if id == 13 {
+        if MessageBoxW(
+            h,
+            w!("确定清空全部剪贴板历史，包括固定项？"),
+            w!("DeskBox"),
+            MB_YESNO | MB_DEFBUTTON2,
+        ) != IDYES
+        {
+            return 1;
+        }
         state.items.clear();
         state.refresh(h);
         return 1;

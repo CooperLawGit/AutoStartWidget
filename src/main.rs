@@ -16,6 +16,7 @@ mod shots;
 mod taskbar;
 mod ui;
 mod update;
+mod video;
 
 use bitmap::{Bitmap, Image};
 use geometry::{select, Area, Point};
@@ -294,11 +295,14 @@ impl App {
             _ => self.show_pin(Pin::new(b, a.0, a.1)),
         }
     }
-    unsafe fn capture(&mut self) {
-        if !self.cfg.enabled(0) || !self.can_draw() {
+    unsafe fn capture(&mut self, mode: Option<usize>) {
+        if !self.cfg.enabled(0)
+            || !self.can_draw()
+            || mode.is_some_and(|i| !CAPTURE_TOOLS.contains(&i) || !self.cfg.tool(i))
+        {
             return;
         }
-        self.overlay = Overlay::begin(&self.cfg);
+        self.overlay = Overlay::begin(&self.cfg, mode);
         if let Some(o) = &self.overlay {
             ShowWindow(o.h, SW_SHOW);
             SetForegroundWindow(o.h);
@@ -321,7 +325,7 @@ impl App {
                 PostMessageW(self.owner, OPEN, 0, 0);
             }
             13 => self.meter.start(self.owner, null_mut()),
-            1..=3 => {
+            1..=4 => {
                 if id == 1
                     && self.cfg.enabled(0)
                     && (self.overlay.is_some()
@@ -332,8 +336,13 @@ impl App {
                 }
                 let mut next = self.cfg.clone();
                 let i = id as usize - 1;
-                next.0["Modules"][MODULES[i]] = (!next.enabled(i)).into();
-                let result = if id <= 2 {
+                if id == 4 {
+                    next.0["Performance"]["Capsule"] =
+                        (self.cfg.0["Performance"]["Capsule"] != true).into();
+                } else {
+                    next.0["Modules"][MODULES[i]] = (!next.enabled(i)).into();
+                }
+                let result = if id <= 3 {
                     release_keys(h);
                     next.register_keys(h)
                 } else {
@@ -343,10 +352,10 @@ impl App {
                     .map_err(std::io::Error::other)
                     .and_then(|_| next.save())
                 {
-                    if id <= 2 {
+                    if id <= 3 {
                         release_keys(h);
                         if let Err(message) = self.cfg.register_keys(h) {
-                            warn(message);
+                            warn(&message);
                         }
                     }
                     return warn(&format!("无法切换模块 {e}"));
@@ -354,7 +363,8 @@ impl App {
                 let old = std::mem::replace(&mut self.cfg, next);
                 self.apply(Some(&old));
             }
-            5 => self.capture(),
+            5 => self.capture(None),
+            52 if !self.bin.is_empty() => self.command(h, 99 + self.bin.len() as u32),
             50 if self.cfg.tool(HISTORY) => {
                 self.paused = !self.paused;
                 self.configure_history();
@@ -432,19 +442,33 @@ impl App {
                 }
                 WM_TIMER if w == 7 => self.meter.tick(h),
                 WM_TIMER if w == 5 && self.cfg.enabled(3) => self.meter.update(h),
-                WM_HOTKEY if w == 2 && self.cfg.0["Cleanup"]["HotKeyEnabled"] == true => {
-                    self.meter.start(h, null_mut())
-                }
-                WM_HOTKEY if w == 1 => {
-                    PostMessageW(h, HOTKEY_CAPTURE, 0, 0);
-                }
-                WM_HOTKEY if w == 3 && self.overlay.is_none() && self.eye.h.is_null() => {
-                    mouse::keyboard();
-                }
-                HOTKEY_CAPTURE => self.capture(),
-                WM_HOTKEY if (4..=5).contains(&w) => {
-                    self.launch(STANDALONE[w - 4], GetForegroundWindow())
-                }
+                WM_HOTKEY if self.cfg.matches_hotkey(w, l) => match w {
+                    98 => {
+                        if self.overlay.is_none() && self.eye.h.is_null() {
+                            mouse::keyboard();
+                        }
+                    }
+                    40..=46 if STANDALONE.contains(&(w - 40)) => {
+                        self.launch(w - 40, GetForegroundWindow())
+                    }
+                    5 | 40..=46 => {
+                        PostMessageW(h, HOTKEY_CAPTURE, w, 0);
+                    }
+                    10 => {
+                        if !self.bin.is_empty()
+                            && MessageBoxW(
+                                h,
+                                w!("确定清空贴片回收站？"),
+                                w!("DeskBox"),
+                                MB_YESNO | MB_DEFBUTTON2,
+                            ) == IDYES
+                        {
+                            self.command(h, 10);
+                        }
+                    }
+                    _ => self.command(h, w as u32),
+                },
+                HOTKEY_CAPTURE => self.capture(w.checked_sub(40)),
                 WM_CLIPBOARDUPDATE if self.listening => self.history.update(&self.cfg, h),
                 WM_TIMER if w == 15 => ocr::poll(self),
                 SCROLL_END if self.scroll.as_ref().is_some_and(|s| s.h == l as HWND) => {
@@ -480,6 +504,12 @@ impl App {
         };
         ClientToScreen(h, &mut pt);
         let p = (pt.x, pt.y);
+        if m == WM_KEYDOWN
+            && l & (1 << 30) != 0
+            && (draw::tool_key(w as u16).is_some() || w == VK_O as usize)
+        {
+            return;
+        }
         if let Some(c) = self.canvas.as_mut().filter(|c| c.h == h) {
             if close {
                 self.canvas = None
@@ -492,6 +522,9 @@ impl App {
             return;
         }
         if let Some(i) = self.live.iter().position(|s| s.h == h) {
+            if m == WM_KEYDOWN && l & (1 << 30) != 0 {
+                return;
+            }
             if close || self.live[i].input(m, w, p) {
                 self.live.swap_remove(i);
             }
@@ -579,6 +612,13 @@ impl App {
                 match w as u16 {
                     VK_C => self.command(h, 31),
                     VK_X => self.command(h, 32),
+                    VK_S => self.command(h, 33),
+                    VK_0 => self.command(h, 34),
+                    VK_R => self.command(h, 35),
+                    VK_H => self.command(h, 36),
+                    VK_J => self.command(h, 37),
+                    VK_O => self.command(h, 48),
+                    VK_E => self.command(h, 49),
                     _ => (),
                 }
             } else if m == WM_RBUTTONUP {
@@ -714,7 +754,7 @@ unsafe fn run() {
         ..App::default()
     };
     if let Err(e) = app.cfg.register_keys(h) {
-        warn(e);
+        warn(&e);
     }
     app.apply(None);
     APP.set(Some(app));
@@ -748,7 +788,7 @@ unsafe fn run() {
                 APP.with_borrow(|s| {
                     let app = s.as_ref().unwrap();
                     if let Err(e) = app.cfg.register_keys(h) {
-                        warn(e);
+                        warn(&e);
                     }
                     app.configure_input();
                 });

@@ -12,19 +12,19 @@ pub enum Action {
 use Action::*;
 
 const BUTTONS: &[(Action, &str, &str)] = &[
-    (Tool(8), "", "切换颜色"),
-    (Tool(9), "\u{e8fd}", "切换粗细"),
-    (Tool(2), "", "矩形"),
-    (Tool(3), "", "椭圆"),
-    (Tool(4), "", "箭头"),
-    (Tool(14), "", "直线"),
-    (Tool(1), "\u{e70f}", "画笔"),
-    (Tool(6), "\u{e80a}", "隐私马赛克"),
-    (Tool(5), "\u{e8d2}", "文字"),
-    (Tool(7), "", "编号"),
+    (Tool(8), "", "切换颜色  C"),
+    (Tool(9), "\u{e8fd}", "切换粗细  B"),
+    (Tool(2), "", "矩形  1"),
+    (Tool(3), "", "椭圆  2"),
+    (Tool(4), "", "箭头  3"),
+    (Tool(14), "", "直线  4"),
+    (Tool(1), "\u{e70f}", "画笔  5"),
+    (Tool(6), "\u{e80a}", "隐私马赛克  6"),
+    (Tool(5), "\u{e8d2}", "文字  7"),
+    (Tool(7), "", "编号  8"),
     (Tool(10), "\u{e7a7}", "撤销  Ctrl+Z"),
     (Pin, "\u{e718}", "贴到屏幕  Ctrl+T"),
-    (Ocr, "", "提取文字"),
+    (Ocr, "", "提取文字  O"),
     (Save, "\u{e896}", "保存  Ctrl+S"),
     (Cancel, "\u{e711}", "取消  Esc"),
     (Copy, "\u{e73e}", "复制  Ctrl+C"),
@@ -165,6 +165,16 @@ impl Overlay {
                 VK_Z if self.locked() => Some(Tool(10)),
                 _ => None,
             };
+        }
+        if self.locked() {
+            if key == VK_O && self.toolbar.tools.contains(&OCR) {
+                return Some(Ocr);
+            }
+            if self.toolbar.tools.contains(&EDIT) {
+                if let Some(id) = draw::tool_key(key) {
+                    return Some(Tool(id));
+                }
+            }
         }
         if key == VK_RETURN && matches!(self.mode(), None | Some(EDIT)) {
             return Some(Pin);
@@ -383,7 +393,7 @@ impl Overlay {
         let Area(l, t, w, h) = self.monitor;
         let row = self.toolbar.unit * 2 / 3;
         let width = row * 11;
-        let rows = 7 + i32::from(self.toolbar.tools.contains(&EDIT));
+        let rows = 8 + i32::from(self.toolbar.tools.contains(&EDIT));
         let height = row * rows + 16;
         if w < width + 32 || h < height + 2 * self.toolbar.unit + 64 {
             return;
@@ -418,6 +428,7 @@ impl Overlay {
             ("Ctrl + S", "保存"),
             ("Ctrl + T", "贴到屏幕"),
             ("Shift + 拖动", "正方形 / 圆 / 直线"),
+            ("Tab", "按住 Tab 切换截图模式"),
         ]
         .iter()
         .take(rows as usize)

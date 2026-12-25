@@ -161,6 +161,11 @@ pub unsafe fn background(h: HWND, dc: HDC, dark: bool) {
             card(370, y, 234, 48);
         }
         card(124, 243, 480, 50);
+    } else if IsDlgButtonChecked(h, 103) != 0 {
+        card(124, 47, 234, 126);
+        card(124, 180, 234, 113);
+        card(370, 47, 234, 126);
+        card(370, 180, 234, 113);
     } else if GetWindowLongW(GetDlgItem(h, 76), GWL_STYLE) as u32 & WS_VISIBLE != 0 {
         card(124, 47, 480, 246);
     } else {
@@ -172,7 +177,7 @@ fn is_edit(id: i32) -> bool {
     matches!(id, 13..=16 | 61 | 63 | 74 | 133)
 }
 fn is_hotkey(id: i32) -> bool {
-    matches!(id, 11 | 48 | 98 | 122 | 124)
+    matches!(id, 11 | 48 | 98 | 120..=126 | 180..=191)
 }
 fn is_combo(id: i32) -> bool {
     matches!(id, 68 | 71 | 94 | 131 | 171)
@@ -216,8 +221,8 @@ unsafe fn shortcut(h: HWND) -> String {
     name.push_str(&String::from_utf16_lossy(&buf[..n as usize]));
     name
 }
-const NAV: [&str; 6] = [
-    "\u{e722}", "\u{e962}", "\u{e77f}", "\u{e7b3}", "\u{e950}", "\u{e946}",
+const NAV: [&str; 7] = [
+    "\u{e765}", "\u{e722}", "\u{e962}", "\u{e77f}", "\u{e7b3}", "\u{e950}", "\u{e946}",
 ];
 pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
     let id = GetDlgCtrlID(c);
@@ -283,7 +288,7 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
         }
         39 => text("外观", 0, r.right, 13, 400, p.muted, DT_LEFT, false),
         43 => {
-            let tab = (104..=109)
+            let tab = (103..=109)
                 .find(|&i| IsDlgButtonChecked(h, i) != 0)
                 .unwrap_or(104);
             icon("\u{e713}", 0, p.muted);
@@ -316,7 +321,7 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                 true,
             );
         }
-        104..=109 => {
+        103..=109 => {
             let on = checked();
             let color = if on { p.blue } else { p.text };
             if on {
@@ -331,7 +336,7 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                 )
             }
             icon(
-                NAV[(id - 104) as usize],
+                NAV[(id - 103) as usize],
                 18,
                 if on { p.blue } else { p.muted },
             );
@@ -346,8 +351,12 @@ pub unsafe fn draw(c: HWND, dc: HDC, cfg: &Settings, focus: bool) {
                 false,
             );
         }
-        30..=32 | 34 | 110..=116 | 42 | 44 | 45 | 136..=138 => {
+        30..=32 | 34 | 110..=116 | 42 | 44 | 45 | 136..=138 | 220..=223 => {
             let (glyph, index) = match id {
+                220 => ("\u{e722}", 0),
+                221 => ("\u{e8b9}", 3),
+                222 => ("\u{e77f}", 1),
+                223 => ("\u{e950}", 2),
                 30 => ("\u{e722}", 0),
                 115 => ("\u{e8cb}", 1),
                 116 => ("\u{e8b9}", 3),
@@ -512,7 +521,7 @@ pub unsafe fn decorate(c: HWND) {
         );
     } else if is_combo(id) {
         SendMessageW(c, CB_SETITEMHEIGHT, usize::MAX, scale(c, 29) as isize);
-    } else if !matches!(id, 1 | 2 | 18 | 30..=37 | 42 | 44..=47 | 50 | 76 | 79..=93 | 104..=116 | 136..=138 | 143..=145)
+    } else if !matches!(id, 1 | 2 | 18 | 30..=37 | 42 | 44..=47 | 50 | 76 | 79..=93 | 103..=116 | 136..=138 | 143..=145 | 220..=223)
     {
         return;
     }

@@ -76,6 +76,14 @@ unsafe extern "system" fn prompt(h: HWND, m: u32, w: usize, l: isize) -> isize {
     }
     0
 }
+pub fn tool_key(key: u16) -> Option<u32> {
+    match key {
+        VK_1..=VK_8 => Some([2, 3, 4, 14, 1, 6, 5, 7][(key - VK_1) as usize]),
+        VK_C => Some(8),
+        VK_B => Some(9),
+        _ => None,
+    }
+}
 impl Canvas {
     pub unsafe fn new(base: Option<Bitmap>, area: Area) -> Option<Self> {
         let pen = base.is_none();
@@ -216,26 +224,32 @@ impl Canvas {
     }
     unsafe fn menu(&self) -> u32 {
         let menu = CreatePopupMenu();
-        for (i, name) in ["画笔", "矩形", "圆形", "箭头", "文字", "隐私马赛克", "编号"]
-            .iter()
-            .enumerate()
-        {
-            if i == 5 && self.base.is_none() {
+        for (id, name) in [
+            (2, "矩形\t1"),
+            (3, "圆形\t2"),
+            (4, "箭头\t3"),
+            (14, "直线\t4"),
+            (1, "画笔\t5"),
+            (6, "隐私马赛克\t6"),
+            (5, "文字\t7"),
+            (7, "编号\t8"),
+        ] {
+            if id == 6 && self.base.is_none() {
                 continue;
             }
-            item(menu, i as u32 + 1, name, self.kind == i as u32 + 1);
+            item(menu, id, name, self.kind == id);
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         for (id, s) in [
             (
                 8,
                 if self.kind == 6 {
-                    "切换马赛克配色"
+                    "切换马赛克配色\tC"
                 } else {
-                    "切换颜色"
+                    "切换颜色\tC"
                 },
             ),
-            (9, "切换粗细"),
+            (9, "切换粗细\tB"),
             (10, "撤销  Ctrl+Z"),
             (11, "清空"),
         ] {
@@ -267,6 +281,13 @@ impl Canvas {
             WM_KEYDOWN if w == VK_RETURN as usize => 13,
             WM_KEYDOWN if w == VK_BACK as usize => 10,
             WM_KEYDOWN if w == VK_Z as usize && GetKeyState(VK_CONTROL as i32) < 0 => 10,
+            WM_KEYDOWN if !self.drawing && GetKeyState(VK_CONTROL as i32) >= 0 => {
+                match tool_key(w as u16) {
+                    Some(6) if self.base.is_none() => return false,
+                    Some(id) => id,
+                    None => return false,
+                }
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let mut text = String::new();
                 if self.kind == 5 {

@@ -180,22 +180,22 @@ pub unsafe fn menu(h: HWND, cfg: &Settings, pin: bool, bin: &[Pin], paused: bool
     let m = CreatePopupMenu();
     if pin {
         for (id, name) in [
-            (30, "关闭"),
+            (30, "关闭\tEsc"),
             (31, "复制\tCtrl+C"),
             (32, "剪切\tCtrl+X"),
-            (33, "另存为…"),
-            (34, "还原缩放"),
-            (35, "旋转 90°"),
-            (36, "水平翻转"),
-            (37, "垂直翻转"),
+            (33, "另存为…\tCtrl+S"),
+            (34, "还原缩放\tCtrl+0"),
+            (35, "旋转 90°\tCtrl+R"),
+            (36, "水平翻转\tCtrl+H"),
+            (37, "垂直翻转\tCtrl+J"),
         ] {
             item(m, id, name, false)
         }
         if cfg.tool(OCR) {
-            item(m, 48, "提取文字", false)
+            item(m, 48, "提取文字\tCtrl+O", false)
         }
         if cfg.tool(EDIT) {
-            item(m, 49, "标注…", false)
+            item(m, 49, "标注…\tCtrl+E", false)
         }
     } else {
         item(

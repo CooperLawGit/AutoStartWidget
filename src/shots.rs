@@ -47,9 +47,11 @@ unsafe fn markers(dc: HDC, Area(x, y, w, h): Area) {
 
 struct Toolbar {
     label_font: std::cell::OnceCell<HFONT>,
+    key_font: std::cell::OnceCell<HFONT>,
     icon_font: std::cell::OnceCell<HFONT>,
     help_font: std::cell::OnceCell<HFONT>,
     key: (&'static str, u16),
+    shortcuts: Vec<String>,
     tools: Vec<usize>,
     selected: usize,
     bottom: bool,
@@ -57,7 +59,12 @@ struct Toolbar {
 }
 impl Drop for Toolbar {
     fn drop(&mut self) {
-        for font in [&self.label_font, &self.icon_font, &self.help_font] {
+        for font in [
+            &self.label_font,
+            &self.key_font,
+            &self.icon_font,
+            &self.help_font,
+        ] {
             if let Some(&f) = font.get() {
                 unsafe {
                     DeleteObject(f);
@@ -67,15 +74,23 @@ impl Drop for Toolbar {
     }
 }
 impl Toolbar {
-    fn new(cfg: &Settings, dpi: u32) -> Self {
-        let tools = CAPTURE_TOOLS.into_iter().filter(|&i| cfg.tool(i)).collect();
+    unsafe fn new(cfg: &Settings, dpi: u32, mode: Option<usize>) -> Self {
+        let tools: Vec<_> = CAPTURE_TOOLS.into_iter().filter(|&i| cfg.tool(i)).collect();
+        let selected = tools
+            .iter()
+            .position(|&i| Some(i) == mode)
+            .map_or(0, |i| i + 1);
         Self {
             label_font: Default::default(),
+            key_font: Default::default(),
             icon_font: Default::default(),
             help_font: Default::default(),
             key: cfg.toolbar_key(),
+            shortcuts: std::iter::once(cfg.shortcut_text("Screenshot"))
+                .chain(tools.iter().map(|&i| cfg.shortcut_text(TOOLS[i].0)))
+                .collect(),
             tools,
-            selected: 0,
+            selected,
             bottom: false,
             unit: (dpi.max(96) as i32 * 42 + 48) / 96,
         }
@@ -156,6 +171,21 @@ impl Toolbar {
                 &mut r,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
+            let key = self.shortcuts.get(i).map(String::as_str).unwrap_or("");
+            let mut key_rect = r;
+            key_rect.top = y + height + 1;
+            key_rect.bottom = key_rect.top + 15;
+            SetTextColor(dc, 0xe7c6b8);
+            let key_font = *self.key_font.get_or_init(|| panel::font(h, 10, 400, false));
+            let old_key_font = SelectObject(dc, key_font);
+            DrawTextW(
+                dc,
+                wide(key).as_ptr(),
+                -1,
+                &mut key_rect,
+                DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(dc, old_key_font);
         }
         SelectObject(dc, old);
     }
@@ -306,17 +336,21 @@ impl Overlay {
         self.start = None;
         InvalidateRect(self.h, null(), 0);
     }
-    pub unsafe fn begin(cfg: &Settings) -> Option<Self> {
+    pub unsafe fn begin(cfg: &Settings, mode: Option<usize>) -> Option<Self> {
         let bounds = desktop();
         let mut windows = Vec::new();
         EnumWindows(Some(collect), &mut windows as *mut _ as isize);
         let screen = Bitmap::capture(bounds)?;
         let h = popup(bounds, true, 0)?;
         let pt = cursor();
-        let target = select(pt, pt, &windows).and_then(|r| r.clip(bounds));
+        let target = if mode == Some(PICK) {
+            None
+        } else {
+            select(pt, pt, &windows).and_then(|r| r.clip(bounds))
+        };
         Some(Self {
             editor: None,
-            toolbar: Toolbar::new(cfg, GetDpiForWindow(h)),
+            toolbar: Toolbar::new(cfg, GetDpiForWindow(h), mode),
             monitor: monitor_at(pt, bounds),
             pointer: pt,
             lens: true,

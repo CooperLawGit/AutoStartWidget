@@ -8,7 +8,7 @@ use windows_sys::Win32::{
 thread_local! {static DIALOG_FONT:std::cell::Cell<HFONT>=const{std::cell::Cell::new(null_mut())};}
 // Page boundaries follow the control order in widget.rc, including static labels.
 unsafe fn show_tab(h: HWND, tab: i32) {
-    CheckRadioButton(h, 104, 109, tab);
+    CheckRadioButton(h, 103, 109, tab);
     let mut page = 0;
     let mut c = GetWindow(h, GW_CHILD);
     while !c.is_null() {
@@ -20,6 +20,7 @@ unsafe fn show_tab(h: HWND, tab: i32) {
             45 => 108,
             76 => -1,
             137 => 109,
+            220 => 103,
             _ => page,
         };
         if page != 0 {
@@ -50,15 +51,19 @@ impl Default for Settings {
         "Performance":{"Capsule":false,"LabelColor":"color","ValueColor":"single","LabelRgb":"#46CFF4","ValueRgb":"#FFFFFF","Format":"compact","FontSize":11,"FontBold":true,"Font":"Microsoft YaHei UI","Opacity":100,"Offset":0,"Left":false},
         "Modules":{"ScreenshotEnabled":true,"MouseSelectionEnabled":true,"EyeCareEnabled":true,"MemoryCleanupEnabled":false},
         "Selection":{"HotKeyData":131078},
-        "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131121,"TopMost":true,"SaveDirectory":null,"ToolbarKey":"Space"},
+        "Screenshot":{"HotKeyEnabled":true,"HotKeyData":131264,"ShortcutDefaultsVersion":2,"TopMost":true,"SaveDirectory":null,"ToolbarKey":"Space"},
         "EyeCare":{"WorkMinutes":20,"BreakSeconds":20,"ScreenScope":0,"Tips":"看看 20 英尺（约 6 米）外，放松眼睛。","BackgroundMediaPath":null}
         });
         for (key, _) in TOOLS {
             v[key] = json!({"Enabled":false});
         }
-        for i in STANDALONE {
-            v[TOOLS[i].0]["HotKeyData"] = json!(0);
+        for &(_, section, _, _) in &HOTKEYS[3..] {
+            v[section]["HotKeyData"] = json!(0);
         }
+        for (i, key) in DEFAULT_KEYS {
+            v[TOOLS[i].0]["HotKeyData"] = json!(key);
+        }
+        v["Screenshot"]["ShortcutDefaultsApplied"] = json!(true);
         v["Picker"]["Format"] = json!(0);
         v["History"]["Limit"] = json!(50);
         v["History"]["Text"] = json!(true);
@@ -82,20 +87,54 @@ pub const OCR: usize = 3;
 pub const HISTORY: usize = 4;
 pub const SCROLL: usize = 5;
 pub const LIVE: usize = 6;
-pub const CAPTURE_TOOLS: [usize; 5] = [SCROLL, LIVE, EDIT, OCR, PICK];
+pub const CAPTURE_TOOLS: [usize; 5] = [EDIT, SCROLL, LIVE, OCR, PICK];
 const TOOLBAR_KEYS: [(&str, u16); 3] = [
     ("Space", VK_SPACE),
     ("Ctrl", VK_CONTROL),
     ("Shift", VK_SHIFT),
 ];
 pub const STANDALONE: [usize; 2] = [PEN, HISTORY];
-// Order matches the global WM_HOTKEY IDs, starting at 1.
-const HOTKEYS: [(i32, &str); 5] = [
-    (11, "Screenshot"),
-    (48, "Cleanup"),
-    (98, "Selection"),
-    (122, TOOLS[PEN].0),
-    (124, TOOLS[HISTORY].0),
+// Ctrl+Alt, in toolbar order.
+const DEFAULT_KEYS: [(usize, u32); 6] = [
+    (EDIT, 0x20031),
+    (SCROLL, 0x20032),
+    (LIVE, 0x20033),
+    (OCR, 0x20045),
+    (PICK, 0x20051),
+    (HISTORY, 0x3005a),
+];
+const OLD_DEFAULT_KEYS: [(usize, u32); 6] = [
+    (EDIT, 0x60034),
+    (SCROLL, 0x60032),
+    (LIVE, 0x60033),
+    (OCR, 0x60035),
+    (PICK, 0x60036),
+    (HISTORY, 0x60056),
+];
+// Dialog control, settings section, conflict label, WM_HOTKEY / tray command.
+const HOTKEYS: [(i32, &str, &str, u32); 22] = [
+    (11, "Screenshot", "普通截图", 5),
+    (48, "Cleanup", "内存清理", 13),
+    (98, "Selection", "鼠标选框", 98),
+    (120, TOOLS[0].0, TOOLS[0].1, 40),
+    (121, TOOLS[1].0, TOOLS[1].1, 41),
+    (122, TOOLS[2].0, TOOLS[2].1, 42),
+    (123, TOOLS[3].0, TOOLS[3].1, 43),
+    (124, TOOLS[4].0, TOOLS[4].1, 44),
+    (125, TOOLS[5].0, TOOLS[5].1, 45),
+    (126, TOOLS[6].0, TOOLS[6].1, 46),
+    (180, "EyeCare", "立即护眼", 6),
+    (181, "PauseHistory", "暂停 / 恢复记录", 50),
+    (182, "RestorePin", "恢复最近贴片", 52),
+    (183, "ResetPass", "取消动态贴片穿透", 47),
+    (184, "Performance", "切换任务栏显示", 4),
+    (185, "OpenSettings", "打开设置", 11),
+    (186, "ToggleCapture", "切换截图工具", 1),
+    (187, "ToggleSelection", "切换鼠标选框", 2),
+    (188, "ToggleEyeCare", "切换护眼提醒", 3),
+    (189, "Startup", "切换开机自启", 9),
+    (190, "EmptyBin", "清空贴片回收站", 10),
+    (191, "Quit", "退出 DeskBox", 12),
 ];
 
 unsafe fn enable_tools(h: HWND) {
@@ -109,12 +148,17 @@ unsafe fn enable_tools(h: HWND) {
     }
     EnableWindow(GetDlgItem(h, 11), (capture && checked(10)) as i32);
     EnableWindow(GetDlgItem(h, 131), (capture && checked(110)) as i32);
-    for id in [122, 124, 133, 134, 135] {
+    for i in 0..TOOLS.len() {
         EnableWindow(
-            GetDlgItem(h, id),
-            checked(if id == 122 { 112 } else { 114 }) as i32,
+            GetDlgItem(h, 120 + i as i32),
+            (checked(110 + i as i32) && (capture || STANDALONE.contains(&i))) as i32,
         );
     }
+    for id in [133, 134, 135, 181] {
+        EnableWindow(GetDlgItem(h, id), checked(114) as i32);
+    }
+    EnableWindow(GetDlgItem(h, 180), checked(32) as i32);
+    EnableWindow(GetDlgItem(h, 183), (capture && checked(116)) as i32);
 }
 unsafe fn load_tool_controls(h: HWND, c: &Settings) {
     for (i, (name, vk)) in TOOLBAR_KEYS.iter().enumerate() {
@@ -179,8 +223,8 @@ fn modifiers(key: u32) -> u32 {
     MOD_NOREPEAT | ((key >> 16) & 2) | ((key >> 14) & 4) | ((key >> 18) & 1)
 }
 pub unsafe fn release_keys(owner: HWND) {
-    for id in 1..=HOTKEYS.len() as i32 {
-        UnregisterHotKey(owner, id);
+    for (_, _, _, cmd) in HOTKEYS {
+        UnregisterHotKey(owner, cmd as i32);
     }
 }
 impl Settings {
@@ -198,6 +242,31 @@ impl Settings {
             .find(|(name, _)| self.0["Screenshot"]["ToolbarKey"] == *name)
             .unwrap_or(TOOLBAR_KEYS[0])
     }
+    pub unsafe fn shortcut_text(&self, section: &str) -> String {
+        let key = self.0[section]["HotKeyData"].as_u64().unwrap_or_default() as u32;
+        if key & 255 == 0 {
+            return "未设置".into();
+        }
+        let mut text = String::new();
+        for (mask, label) in [
+            (0x20000, "Ctrl + "),
+            (0x40000, "Alt + "),
+            (0x10000, "Shift + "),
+        ] {
+            if key & mask != 0 {
+                text.push_str(label);
+            }
+        }
+        let scan = MapVirtualKeyW(key & 255, MAPVK_VK_TO_VSC) << 16;
+        let mut buf = [0; 64];
+        let n = GetKeyNameTextW(
+            (scan | ((((key & 255) == VK_OEM_3 as u32) as u32) << 13)) as i32,
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        );
+        text.push_str(&String::from_utf16_lossy(&buf[..n as usize]));
+        text
+    }
     pub fn tool(&self, i: usize) -> bool {
         self.0[TOOLS[i].0]["Enabled"] == true && (self.enabled(0) || STANDALONE.contains(&i))
     }
@@ -207,47 +276,62 @@ impl Settings {
             .unwrap_or(50)
             .clamp(1, 200) as usize
     }
-    fn keys(&self) -> Result<[u32; 5], &'static str> {
-        let mut keys = [0; 5];
-        for (i, (_, name)) in HOTKEYS.into_iter().enumerate() {
-            let s = &self.0[name];
-            if i >= 3 {
-                if !self.tool(STANDALONE[i - 3]) || s["HotKeyData"] == 0 {
-                    continue;
-                }
-            } else if i == 2 {
-                if !self.enabled(1) || matches!(self.selection_key() & 255, 5 | 6) {
-                    continue;
-                }
-            } else if s["HotKeyEnabled"] != true || (i == 0 && !self.enabled(0)) {
+    fn active_key(&self, i: usize) -> Option<u64> {
+        let (_, name, _, cmd) = HOTKEYS[i];
+        let s = &self.0[name];
+        let active = match cmd {
+            5 => self.enabled(0) && s["HotKeyEnabled"] == true,
+            13 => s["HotKeyEnabled"] == true,
+            98 => self.enabled(1) && !matches!(self.selection_key() & 255, 5 | 6),
+            40..=46 => self.tool((cmd - 40) as usize),
+            6 => self.enabled(2),
+            50 => self.tool(HISTORY),
+            47 => self.tool(LIVE),
+            _ => true,
+        };
+        (active && (i < 3 || s["HotKeyData"] != 0))
+            .then(|| s["HotKeyData"].as_u64().unwrap_or_default())
+    }
+    fn keys(&self) -> Result<[u32; HOTKEYS.len()], String> {
+        let mut keys = [0; HOTKEYS.len()];
+        for (i, (_, _, label, _)) in HOTKEYS.into_iter().enumerate() {
+            let Some(key) = self.active_key(i) else {
                 continue;
-            }
-            let key = s["HotKeyData"].as_u64().unwrap_or_default();
+            };
             let vk = key & 255;
             if key & !0x700ff != 0
                 || matches!(vk, 0..=6 | 16..=18 | 91 | 92 | 123 | 160..=165)
                 || (i != 0 && key <= 255 && !(112..=135).contains(&vk))
             {
-                return Err("请使用 Ctrl、Alt 或 Shift 组合键，或独立功能键。F12 由系统保留。");
+                return Err(format!(
+                    "「{label}」请使用 Ctrl、Alt 或 Shift 组合键，或独立功能键。F12 由系统保留。"
+                ));
             }
-            if keys[..i].contains(&(key as u32)) {
-                return Err("已启用的功能不能使用同一快捷键。");
+            if let Some(j) = keys[..i].iter().position(|&k| k == key as u32) {
+                return Err(format!("「{label}」与「{}」的快捷键重复。", HOTKEYS[j].2));
             }
             keys[i] = key as u32;
         }
         Ok(keys)
     }
-    pub unsafe fn register_keys(&self, owner: HWND) -> Result<(), &'static str> {
+    pub fn matches_hotkey(&self, cmd: usize, data: isize) -> bool {
+        HOTKEYS
+            .iter()
+            .position(|k| k.3 as usize == cmd)
+            .and_then(|i| self.active_key(i))
+            .is_some_and(|key| {
+                let key = key as u32;
+                key != 0
+                    && (data as u32 & !MOD_NOREPEAT)
+                        == ((key & 255) << 16 | (modifiers(key) & !MOD_NOREPEAT))
+            })
+    }
+    pub unsafe fn register_keys(&self, owner: HWND) -> Result<(), String> {
         let keys = self.keys()?;
         let mut result = Ok(());
-        for (i, key) in keys.into_iter().enumerate() {
-            if key != 0 && RegisterHotKey(owner, i as i32 + 1, modifiers(key), key & 255) == 0 {
-                result = Err(match i {
-                    0 => "截图快捷键已被占用，请更换。",
-                    1 => "清理快捷键已被占用，请更换。",
-                    2 => "选框快捷键已被占用，请更换。",
-                    _ => "快捷键已被占用，请更换。",
-                });
+        for ((_, _, label, cmd), key) in HOTKEYS.into_iter().zip(keys) {
+            if key != 0 && RegisterHotKey(owner, cmd as i32, modifiers(key), key & 255) == 0 {
+                result = Err(format!("「{label}」快捷键已被占用，请更换。"));
             }
         }
         result
@@ -273,6 +357,11 @@ impl Settings {
         if !v.is_object() {
             return Err(err());
         }
+        // Older versions stored zero even for modes without a shortcut editor.
+        let migrate = v["Screenshot"]["ShortcutDefaultsApplied"].is_null();
+        let upgrade = v["Screenshot"]["ShortcutDefaultsApplied"] == true
+            && v["Screenshot"]["ShortcutDefaultsVersion"].is_null();
+        let old_keys = HOTKEYS.map(|(_, name, _, _)| v[name]["HotKeyData"].as_u64().unwrap_or(0));
         for (section, fields) in defaults.0.as_object().unwrap() {
             if v[section].is_null() {
                 v[section] = json!({});
@@ -294,6 +383,38 @@ impl Settings {
                 }
             }
         }
+        if migrate {
+            for (i, key) in DEFAULT_KEYS {
+                let name = TOOLS[i].0;
+                let old = HOTKEYS
+                    .iter()
+                    .position(|(_, section, _, _)| *section == name)
+                    .and_then(|n| old_keys.get(n))
+                    .copied()
+                    .unwrap_or_default();
+                if old == 0 {
+                    v[name]["HotKeyData"] = json!(if old_keys.contains(&(key as u64)) {
+                        0
+                    } else {
+                        key
+                    });
+                }
+            }
+        }
+        if upgrade {
+            if v["Screenshot"]["HotKeyData"].as_u64() == Some(0x20031) {
+                v["Screenshot"]["HotKeyData"] = json!(0x200c0);
+            }
+            for (i, old) in OLD_DEFAULT_KEYS {
+                let name = TOOLS[i].0;
+                if v[name]["HotKeyData"].as_u64() == Some(old as u64) {
+                    if let Some((_, key)) = DEFAULT_KEYS.iter().find(|(n, _)| *n == i) {
+                        v[name]["HotKeyData"] = json!(key);
+                    }
+                }
+            }
+            v["Screenshot"]["ShortcutDefaultsVersion"] = json!(2);
+        }
         let cfg = Self(v);
         if !cfg.valid() {
             return Err(err());
@@ -305,8 +426,8 @@ impl Settings {
             || !self.0["History"]["Limit"]
                 .as_u64()
                 .is_some_and(|n| (1..=200).contains(&n))
-            || STANDALONE.into_iter().any(|i| {
-                !self.0[TOOLS[i].0]["HotKeyData"]
+            || HOTKEYS[3..].iter().any(|&(_, name, _, _)| {
+                !self.0[name]["HotKeyData"]
                     .as_u64()
                     .is_some_and(|k| k & !0x700ff == 0)
             })
@@ -639,7 +760,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
         ] {
             CheckDlgButton(h, i, b as u32);
         }
-        for (id, section) in HOTKEYS {
+        for (id, section, _, _) in HOTKEYS {
             if id == 98 && mode != 2 {
                 continue;
             }
@@ -696,9 +817,9 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             (&mut *data).0["Theme"] = json!(panel::THEMES[w - 20]);
             style(h, &*data);
         }
-        104..=109 if w >> 16 == 0 => show_tab(h, w as i32),
+        103..=109 if w >> 16 == 0 => show_tab(h, w as i32),
         143..=145 if w >> 16 == 0 => update::action(h, w),
-        10 | 30 | 110..=116 => enable_tools(h),
+        10 | 30 | 32 | 110..=116 => enable_tools(h),
         46 | 47 | 37 => shortcut_mode(h),
         31 | 94..=97 => selection_mode(h),
         50 | 76 => appearance(h, w == 50),
@@ -730,7 +851,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
                 let k = SendDlgItemMessageW(h, id, HKM_GETHOTKEY, 0, 0) as u32;
                 json!((k & 255) | ((k & 0x700) << 8))
             };
-            for (id, section) in HOTKEYS {
+            for (id, section, _, _) in HOTKEYS {
                 if id != 98 {
                     cfg.0[section]["HotKeyData"] = hotkey(id);
                 }
@@ -812,7 +933,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, w: usize, l: isize) -> isize
             let owner = GetWindow(h, GW_OWNER);
             if let Err(e) = cfg.register_keys(owner) {
                 release_keys(owner);
-                warn(e);
+                warn(&e);
                 return 1;
             }
             if let Err(e) = cfg.save() {
